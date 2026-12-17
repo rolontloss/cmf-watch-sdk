@@ -106,6 +106,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "live-apps"
+version = "0.1.0"
+dependencies = [
+ "cmf-wp2-app",
+ "cmf-wp2-ui",
+]
+
+[[package]]
 name = "lv-demo"
 version = "0.1.0"
 dependencies = [

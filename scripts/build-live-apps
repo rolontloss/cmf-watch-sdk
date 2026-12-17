@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Builds the Live Apps app and pinned copies of it: the same code under another name and menu icon.
+# scripts/build-live-apps <version> <out dir> ["file|Title|icon.png" ...]
+# Writes <out dir>/live-apps.wp2app and one <out dir>/pin-<file>.wp2app per copy.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+version=$1
+out=$(cd "$2" && pwd)
+shift 2
+"$root/scripts/build-app" live-apps "$version" >/dev/null
+cd "$root"
+uv run --locked wp2apps pack target/live-apps.bin --elf sdk/target/thumbv7em-none-eabi/release/live-apps \
+    --name "Live Apps" --version "$version" --output target/live-apps.wp2app.new
+mv target/live-apps.wp2app.new "$out/live-apps.wp2app"
+mkdir -p sdk/target/icons
+for copy in "$@"; do
+    IFS='|' read -r file title icon <<<"$copy"
+    export WP2_ICON=$root/sdk/target/icons/pin-$file.wp2icon
+    uv run --locked python -m wp2apps.icon "$icon" "$WP2_ICON"
+    (cd sdk && cargo build --release -p live-apps)
+    llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents sdk/target/thumbv7em-none-eabi/release/live-apps "target/pin-$file.bin"
+    rm -f "$out/pin-$file.wp2app"
+    uv run --locked wp2apps pack "target/pin-$file.bin" --elf sdk/target/thumbv7em-none-eabi/release/live-apps \
+        --name "$title" --version "$version" --output "$out/pin-$file.wp2app"
+done
+ls -la "$out"/live-apps.wp2app "$out"/pin-*.wp2app 2>/dev/null
