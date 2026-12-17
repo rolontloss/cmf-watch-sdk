@@ -110,9 +110,22 @@ pub fn scan() -> [Option<Entry>; ROWS] {
 // Label texts, NUL-terminated for lv_label_set_text.
 pub type Text = [u8; 26];
 
+// A store app's package name is its folder name: "word-guess" shows as "Word Guess". Any other name shows as it is.
 pub fn name_text(e: &Entry) -> Text {
     let mut t = [0; 26];
-    t[..usize::from(e.len)].copy_from_slice(&e.name[..usize::from(e.len)]);
+    let name = &mut t[..usize::from(e.len)];
+    name.copy_from_slice(&e.name[..usize::from(e.len)]);
+    if name.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_')) {
+        let mut start = true;
+        for b in name {
+            if matches!(*b, b'-' | b'_') {
+                *b = b' ';
+            } else if start {
+                *b = b.to_ascii_uppercase();
+            }
+            start = *b == b' ';
+        }
+    }
     t
 }
 
@@ -127,6 +140,11 @@ pub fn initial(e: &Entry) -> Text {
 
 pub fn error_text(code: i32) -> Text {
     num(b"Error ", code < 0, code.unsigned_abs())
+}
+
+// VER_W holds "v99". A store app's 0.1.0 is 1000 in the header: the name takes that room instead.
+pub fn version_fits(v: u32) -> bool {
+    v < 100
 }
 
 pub fn version_text(v: u32) -> Text {
@@ -427,10 +445,14 @@ pub mod lv {
                 img
             };
             stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(icon, FLAG_CLICKABLE);
-            u.names[i] = label(row, TEXT_X, ty, NAME_W, lh, &name_text(e));
-            let v = label(row, COL_W - PAD_R - VER_W, ty, VER_W, lh, &version_text(e.version));
-            style(v, LV_STYLE_TEXT_ALIGN, ALIGN_RIGHT, 0);
-            style(v, LV_STYLE_TEXT_COLOR, GREY, 0);
+            let shown = version_fits(e.version);
+            let name_w = if shown { NAME_W } else { NAME_W + 8 + VER_W };
+            u.names[i] = label(row, TEXT_X, ty, name_w, lh, &name_text(e));
+            if shown {
+                let v = label(row, COL_W - PAD_R - VER_W, ty, VER_W, lh, &version_text(e.version));
+                style(v, LV_STYLE_TEXT_ALIGN, ALIGN_RIGHT, 0);
+                style(v, LV_STYLE_TEXT_COLOR, GREY, 0);
+            }
             rows += 1;
         }
         if rows == 0 {
@@ -572,15 +594,31 @@ mod tests {
     #[test]
     fn texts_are_nul_terminated() {
         let e = entry(0, &header(b"abcdefghijklmnopqrstuvw", 0)).unwrap();
-        assert_eq!(cstr(&name_text(&e)), b"abcdefghijklmnopqrstuvw");
+        assert_eq!(cstr(&name_text(&e)), b"Abcdefghijklmnopqrstuvw");
         assert_eq!(cstr(&error_text(-12)), b"Error -12");
         assert_eq!(cstr(&error_text(i32::MIN)), b"Error -2147483648");
         assert_eq!(cstr(&error_text(5)), b"Error 5");
         assert_eq!(cstr(&version_text(0)), b"v0");
+        assert!(version_fits(99) && !version_fits(100));
         assert_eq!(cstr(&version_text(u32::MAX)), b"v4294967295");
         assert_eq!(cstr(&initial(&e)), b"A");
         assert_eq!(cstr(&initial(&entry(0, &header("éte".as_bytes(), 0)).unwrap())), "é".as_bytes());
         assert_eq!(cstr(&initial(&entry(0, &header(b"7", 0)).unwrap())), b"7");
+    }
+
+    #[test]
+    fn store_names_become_titles() {
+        let title = |name: &str| {
+            let t = name_text(&entry(0, &header(name.as_bytes(), 0)).unwrap());
+            String::from_utf8(cstr(&t).to_vec()).unwrap()
+        };
+        for (name, want) in [
+            ("word-guess", "Word Guess"), ("tic-tac-toe", "Tic Tac Toe"), ("my_app", "My App"), ("snake", "Snake"),
+            ("twenty48", "Twenty48"), ("Live Apps", "Live Apps"), ("Wi-Fi", "Wi-Fi"), ("did i?", "did i?"),
+            ("\u{e9}t\u{e9}", "\u{e9}t\u{e9}"),
+        ] {
+            assert_eq!(title(name), want);
+        }
     }
 
     #[test]
