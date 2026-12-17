@@ -631,6 +631,36 @@ it. So a frame that takes long skips the points between instead of lagging behin
 always has room for the TOUCH_UP. TOUCH_DOWN and TOUCH_UP set the point too, and a move still queued at the lift is skipped (TOUCH_UP has the last
 point), so a move never reports another touch's point.
 
+## Motion (next loader, no ABI bump)
+
+The accelerometer of both watches and the Watch 3 Pro's gyroscope. Stock side: `docs/recon.md`, "Motion". Emulator
+proof: `tests/test_motion_e2e.py` (Watch Pro 2) with `sdk/examples/motion-probe`; the same app ran on the emulated
+Watch 3 Pro, gyroscope included. On a real Watch 3 Pro `motion-probe`'s ball rolls to the low
+edge, so the axes are right there; not yet tried on a real Watch Pro 2.
+
+SDK: `Api::accelerometer(on) -> i32`, `Api::gyroscope(on) -> i32`, `Api::motion() -> Option<Motion>`, event `MOTION` = 13.
+
+- `accelerometer(true)`: one `MOTION` event per stock batch (about five a second) while the app runs in the foreground,
+  the panel dark included. `x`, `y`, `delta` = X, Y, Z of the newest sample in mg; 1000 on Z lying face up. The stock
+  runs this sensor all the time, so the loader starts and stops nothing.
+- `gyroscope(true)`: the same events, and `motion()` carries the turning speed. The loader sets ux2sys `0x6E` to 1 from
+  its UI tick and to 0 on exit, crash, force stop, view delete and `PAUSE` (on again on `RESUME`), one start per hold.
+  A gyroscope the stock's wrist gestures run is only read. `-19` on a Watch Pro 2.
+- `motion()`: the batch behind the event, up to 5 samples at 25 a second, oldest first, `accel` in mg and `gyro` in
+  0.1 °/s, the stock's axes and stored calibration. `gyro` false = those values are 0. The same `ms` twice = the same batch.
+- After the gyroscope switches, half a second passes without events: the sensor changes its ranges then.
+- An older loader answers `-22`. A new launch starts with both off.
+
+### Wire format
+
+```text
+[0x13, 2, 0, 0, sensor u8, on u8]   SENSOR record: 3 accelerometer, 4 gyroscope
+[0x21, 68, 0, 0, <68 bytes>]        MOTION record, alone in a batch, in the app block; the loader overwrites the payload:
+    ms u32, count u8, gyro u8, 2 reserved, then 5 times ax ay az gx gy gz i16 (LE)
+```
+
+`0`, `-1` while the app holds neither sensor, `-11` with no batch yet.
+
 ## The back swipe off (SDK only)
 
 `BUTTON`'s `x` tells the crown press (0) from the right swipe (`FROM_SWIPE`, 1). An app that owns back can call

@@ -108,6 +108,8 @@ mod wp3 {
         pub const FS_STATVFS: u32 = M.fs_statvfs;
         pub const GPS_INFO: u32 = opt(M.gps_info);
         pub const GPS_STATE: u32 = opt(M.gps_state);
+        pub const GYRO_ON: u32 = opt(M.gyro_on);
+        pub const GYRO_WRIST: u32 = opt(M.gyro_wrist);
         pub const HR_BPM: u32 = opt(M.hr_bpm);
         pub const HR_OWNER: u32 = opt(M.hr_owner);
         pub const HR_WEAR: u32 = opt(M.hr_wear);
@@ -174,6 +176,8 @@ mod wp3 {
         pub const LV_TILEVIEW_GET_TILE_ACT: u32 = M.lv_tileview_get_tile_act;
         pub const LV_TIMER_CREATE: u32 = M.lv_timer_create;
         pub const LV_TIMER_DEL: u32 = M.lv_timer_del;
+        pub const MOTION_DESC: u32 = opt(M.motion_desc);
+        pub const MOTION_ZERO: u32 = opt(M.motion_zero);
         pub const OS_SLEEP: u32 = M.os_sleep;
         pub const OS_THREAD_CREATE: u32 = M.os_thread_create;
         pub const POPUP_FLAGS: u32 = M.popup_flags;
@@ -181,6 +185,7 @@ mod wp3 {
         pub const POWER_DC5V: u32 = M.power_dc5v;
         pub const POWER_STATUS: u32 = M.power_status;
         pub const PROP_GPS_MODE: u32 = M.prop_gps_mode;
+        pub const PROP_GYRO: u32 = opt(M.prop_gyro);
         pub const PROP_HR_MODE: u32 = M.prop_hr_mode;
         pub const PROP_MEDIA_AVAILABLE: u32 = M.prop_media_available;
         pub const PROP_MEDIA_CMD: u32 = M.prop_media_cmd;

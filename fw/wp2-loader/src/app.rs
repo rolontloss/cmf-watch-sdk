@@ -129,6 +129,7 @@ pub fn stop_app() {
     motor::off();
     hr::stop();
     gps::stop();
+    crate::motion::stop();
     media::stop();
     crate::audio::stop();
     crate::mic::stop();
@@ -262,7 +263,7 @@ extern "C" fn next_event(ev: *mut Event, timeout_ms: u32) -> bool {
     loop {
         POLLED_AT.store(millis(), Ordering::Relaxed);
         // straight to the app, not through QUEUE: the UI thread is its only producer
-        if let Some(e) = hr::due().or_else(gps::due) {
+        if let Some(e) = hr::due().or_else(gps::due).or_else(crate::motion::due) {
             if !ev.is_null() {
                 unsafe { ev.write(e) };
             }
