@@ -518,7 +518,7 @@
     "hr_wear": {"kind": "ram", "value": "0x2ff9bfb8"},
     "hr_owner": {"kind": "ram", "value": "0x38064da2"},
     "hr_bpm": {"kind": "ram", "value": "0x38064da3"},
-    "gps_state": {"kind": "ram", "value": null},
-    "gps_info": {"kind": "ram", "value": null}
+    "gps_state": {"kind": "ram", "value": "0x38084d48"},
+    "gps_info": {"kind": "ram", "value": "0x38011400"}
   }
 }

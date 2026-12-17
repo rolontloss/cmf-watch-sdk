@@ -91,6 +91,9 @@ pub const OP: u8 = 0x1E;
 pub const RECORD: usize = 132;
 pub const RESPONSE: usize = 124;
 
+/// Response byte with the watch that answers: 0 Watch Pro 2, 1 Watch 3 Pro (the color indices differ).
+pub const MODEL: usize = 9;
+
 /// Operation 0: the active face and its accent color index.
 pub const OP_FACE: u8 = 0;
 

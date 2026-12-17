@@ -1,73 +1,89 @@
-//! The active watch face's accent color (ACCENT). See `docs/abi-1.4.md`, "Accent color".
+//! The active watch face and its accent color (ACCENT). See `docs/accent-color.md`.
 //! Calls run synchronously on the app thread. An older loader returns `UNSUPPORTED`.
 use crate::Api;
 use core::sync::atomic::{AtomicBool, Ordering};
+
 pub const UNSUPPORTED: i32 = -95;
 pub const RESPONSE: usize = 124;
-/// Album style entries in a response.
-pub const STYLES: usize = 8;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static mut REQUEST: [u8; 132] = [0; 132];
 
-/// One album style: its id, position and color.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Style {
-    pub id: u16,
-    pub x: i16,
-    pub y: i16,
-    pub color: u16,
-}
+/// The color indices of the Watch Pro 2's Activity Mood face: index, name, RGB565 (`wp2_core::accent::PALETTE`).
+/// The palette belongs to the face, so another face may show other colors for the same index.
+pub const PALETTE: [(u8, &str, u16); 10] = [
+    (1, "Red", 0xA141),
+    (2, "Blue", 0x2993),
+    (3, "Grey", 0x39C7),
+    (4, "White", 0xA514),
+    (5, "Dark Red", 0x8062),
+    (6, "Amber", 0xA3E0),
+    (7, "Green", 0x0B87),
+    (8, "Steel", 0x1B33),
+    (9, "Purple", 0x3952),
+    (10, "Pink", 0x9169),
+];
 
-impl Style {
-    /// The color as `#RRGGBB`: the stored value is RGB565.
-    pub fn rgb565_hex(&self) -> [u8; 7] {
-        let (r, g, b) = (((self.color >> 11) & 0x1F) as u8, ((self.color >> 5) & 0x3F) as u8, (self.color & 0x1F) as u8);
-        let (r, g, b) = ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2));
-        let mut out = *b"#000000";
-        for (i, v) in [r, g, b].into_iter().enumerate() {
-            out[1 + 2 * i] = b"0123456789ABCDEF"[usize::from(v >> 4)];
-            out[2 + 2 * i] = b"0123456789ABCDEF"[usize::from(v & 15)];
-        }
-        out
-    }
-}
+/// The Watch 3 Pro's, sampled from the color dots of the Duskscape face (id 0x112) in the emulator.
+pub const PALETTE_WP3: [(u8, &str, u16); 7] = [
+    (1, "Orange", 0xF202),
+    (2, "Grey", 0x52CB),
+    (3, "Red", 0xC8A3),
+    (4, "Yellow", 0xF5E0),
+    (5, "Green", 0x154A),
+    (6, "Cream", 0xEED8),
+    (7, "Mint", 0xCEF9),
+];
+const DUSKSCAPE: u32 = 0x112;
 
-/// The album ("photo") face's config: the selected style in the header, then the styles.
+/// The active face. All zero while the watch has no face list yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Album {
-    /// Set when the file holds styles.
-    pub flag: u8,
+pub struct Face {
+    /// Faces listed.
     pub count: u8,
-    /// The selected style: the one on screen.
-    pub selected: Style,
-    styles: [Style; STYLES],
+    /// Position of the active face in the list.
+    pub active: u8,
+    pub att: u8,
+    /// 0 built-in, 1 album, 2 download.
+    pub kind: u8,
+    /// The accent color index the user picked, 0 when not set.
+    pub color: u8,
+    pub id: u32,
+    /// The watch that answered: 0 Watch Pro 2, 1 Watch 3 Pro.
+    pub model: u8,
 }
 
-impl Album {
-    /// Style `i` of the file, `i < count()`.
-    pub fn style(&self, i: usize) -> Option<Style> {
-        (i < self.count()).then(|| self.styles[i])
-    }
-
-    /// Styles in the file, `STYLES` at most.
-    pub fn count(&self) -> usize {
-        usize::from(self.count).min(STYLES)
-    }
-
-    fn parse(b: &[u8; RESPONSE]) -> Album {
-        let u16_at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
-        let i16_at = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]);
-        let mut a = Album {
-            flag: b[4],
-            count: b[5],
-            selected: Style { x: i16_at(6), id: u16_at(8), y: i16_at(10), color: u16_at(12) },
-            styles: [Style::default(); STYLES],
+impl Face {
+    /// Name and RGB565 of the color index: [`PALETTE`] on the Watch Pro 2, [`PALETTE_WP3`] on the Watch 3 Pro's
+    /// Duskscape face. `None` on its other faces, whose colors nobody has sampled.
+    pub fn color(&self) -> Option<(&'static str, u16)> {
+        let palette: &[(u8, &'static str, u16)] = match (self.model, self.id) {
+            (0, _) => &PALETTE,
+            (1, DUSKSCAPE) => &PALETTE_WP3,
+            _ => return None,
         };
-        for (i, s) in a.styles.iter_mut().enumerate() {
-            let o = 14 + i * 8;
-            *s = Style { id: u16_at(o), x: i16_at(o + 2), y: i16_at(o + 4), color: u16_at(o + 6) };
+        palette.iter().find(|(i, ..)| *i == self.color).map(|(_, name, rgb)| (*name, *rgb))
+    }
+
+    pub fn kind_name(&self) -> &'static str {
+        match self.kind {
+            0 => "Built-in",
+            1 => "Album",
+            2 => "Download",
+            _ => "Unknown",
         }
-        a
+    }
+
+    // magic u32, count, active, att, kind, color, model, two zeros, id u32
+    fn parse(b: &[u8; RESPONSE]) -> Face {
+        Face {
+            count: b[4],
+            active: b[5],
+            att: b[6],
+            kind: b[7],
+            color: b[8],
+            model: b[9],
+            id: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+        }
     }
 }
 
@@ -81,7 +97,7 @@ impl<'a> Accent<'a> {
             return Err(UNSUPPORTED);
         }
         let a = Self(api);
-        a.album().map(|_| a).map_err(|e| if e == -22 { UNSUPPORTED } else { e })
+        a.face().map(|_| a).map_err(|e| if e == -22 { UNSUPPORTED } else { e })
     }
 
     fn call(&self, op: u8, index: u16) -> Result<[u8; RESPONSE], i32> {
@@ -107,9 +123,30 @@ impl<'a> Accent<'a> {
         if rc < 0 { Err(rc) } else { Ok(out) }
     }
 
-    /// The album config of the active face: `count()` is 0 when the face keeps none.
-    pub fn album(&self) -> Result<Album, i32> {
-        let b = self.call(0, 0)?;
-        Ok(Album::parse(&b))
+    /// The active face and its accent color index; `count` is 0 while the face list is not ready.
+    pub fn face(&self) -> Result<Face, i32> {
+        Ok(Face::parse(&self.call(0, 0)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // the bytes the loader writes (wp2_core::accent::Face::response): face 1 of 6, built-in 0x112, color 3
+    #[test]
+    fn reads_the_loaders_response() {
+        let mut b = [0u8; RESPONSE];
+        b[..16].copy_from_slice(&[0x8D, 0xB5, 0xAF, 0x3D, 6, 1, 6, 0, 3, 0, 0, 0, 0x12, 0x01, 0, 0]);
+        let f = Face::parse(&b);
+        assert_eq!(f, Face { count: 6, active: 1, att: 6, kind: 0, color: 3, id: 0x112, model: 0 });
+        assert_eq!(f.color(), Some(("Grey", 0x39C7)));
+        assert_eq!(f.kind_name(), "Built-in");
+        b[9] = 1;
+        assert_eq!(Face::parse(&b).color(), Some(("Red", 0xC8A3)));
+        b[12] = 0x14; // another face of the Watch 3 Pro
+        assert_eq!(Face::parse(&b).color(), None);
+        assert_eq!(Face::parse(&[0; RESPONSE]), Face::default());
+        assert_eq!(Face::default().color(), None);
     }
 }

@@ -1,7 +1,7 @@
 # App order in the Apps menu (contract for the phone)
 
 The watch's Apps menu ("Custom Apps") lists the apps the phone names first, in the phone's order, then every other
-installed app in slot order. The order travels inside the **loader package**: the phone writes its list into a table
+installed app in slot order; the app named "Live Apps" is always last. The order travels inside the **loader package**: the phone writes its list into a table
 in the loader image and installs that loader with the usual `BEGIN`/`DATA`/`END` to slot `0xFF`. No new command, no
 stub change: works on every stub that installs loaders (stub 1 and later), from the loader of 2026-11-19 on.
 

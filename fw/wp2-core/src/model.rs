@@ -1179,10 +1179,11 @@ pub const WP3: Model = Model {
     hr_wear: Some(0x2FF9_BFB8),
     hr_owner: Some(0x3806_4DA2),
     hr_bpm: Some(0x3806_4DA3),
-    // source: hunt: not found (GPS service rewritten)
-    gps_state: None,
-    // TODO(M3): hunt candidate 0x38020C68 with a different layout (0xA8 B, lat +0x68)
-    gps_info: None,
+    // source: disasm gps_service 0x101AF020: the u8 at +1 is 2 once the receiver is enabled, 0 after a disable
+    gps_state: Some(0x3808_4D48),
+    // source: disasm getter 0x100DDAEC (property 0x69) returns 0x380113D0, the copy published after each GGA; from
+    // +0x30 on it has the Watch Pro 2 block's layout (lat +0x68 .. time to first fix +0x84)
+    gps_info: Some(0x3801_1400),
 };
 
 pub const MODELS: [&Model; 2] = [&WP2, &WP3];
@@ -1379,7 +1380,7 @@ mod tests {
     #[test]
     fn unknowns_are_explicit() {
         let f = fields(&WP3);
-        for name in ["lv_arc_get_value", "rtc_get_time", "gps_state", "gps_info", "wgt_free_id", "sport1_scene"] {
+        for name in ["lv_arc_get_value", "rtc_get_time", "wgt_free_id", "sport1_scene"] {
             assert_eq!(f[name].1, Val::Unknown, "{name}");
         }
     }

@@ -68,6 +68,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gps-check"
+version = "0.1.0"
+dependencies = [
+ "cmf-wp2-app",
+]
+
+[[package]]
 name = "gps-probe"
 version = "0.1.0"
 dependencies = [
@@ -153,6 +160,13 @@ dependencies = [
 
 [[package]]
 name = "wake-probe"
+version = "0.1.0"
+dependencies = [
+ "cmf-wp2-app",
+]
+
+[[package]]
+name = "watch-test"
 version = "0.1.0"
 dependencies = [
  "cmf-wp2-app",

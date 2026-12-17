@@ -44,6 +44,7 @@ fn widget(api: &Api, bpm: i32) {
 }
 
 fn main(api: &'static Api) -> i32 {
+    api.keep_screen_on(true);
     let mut on = true;
     put(0, api.heart_rate(on));
     put(1, 0);

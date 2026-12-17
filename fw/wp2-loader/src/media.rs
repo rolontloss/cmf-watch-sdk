@@ -73,7 +73,7 @@ pub fn send(cmd: u8) {
 }
 
 // app thread (lv_submit): 0, or -19 without a phone link or phone media
-pub fn key(cmd: u8) -> i32 { #[cfg(feature = "wp3")] return crate::plat::E_NODEV; // phone media: M3
+pub fn key(cmd: u8) -> i32 {
     RESULT.store(WAITING, Ordering::Relaxed);
     CMD.store(cmd, Ordering::Release);
     loop {
@@ -86,7 +86,7 @@ pub fn key(cmd: u8) -> i32 { #[cfg(feature = "wp3")] return crate::plat::E_NODEV
 }
 
 // app thread (lv_submit), labels checked
-pub fn bind(on: bool, title: u16, artist: u16) { #[cfg(feature = "wp3")] return;
+pub fn bind(on: bool, title: u16, artist: u16) {
     LABELS.store(u32::from(title) << 16 | u32::from(artist), Ordering::Relaxed);
     if on {
         unsafe { (*addr_of_mut!(STATE)).last = None };
@@ -105,7 +105,7 @@ fn set_text(h: u16, text: &[u8]) {
 }
 
 // UI tick
-pub fn tick(running: bool, paused: bool) { #[cfg(feature = "wp3")] return;
+pub fn tick(running: bool, paused: bool) {
     let cmd = CMD.swap(0, Ordering::Acquire);
     if cmd != 0 {
         let r = if available() {
@@ -147,7 +147,7 @@ pub fn release() {
     }
 }
 
-pub fn stop() { #[cfg(feature = "wp3")] return;
+pub fn stop() {
     BOUND.store(false, Ordering::Release);
     CMD.store(0, Ordering::Relaxed);
     unsafe { (*addr_of_mut!(STATE)).info = [0; 0x82] };

@@ -1,5 +1,5 @@
 // GPS for apps (docs/abi-1.4.md, "GPS"), the heart rate's pattern (hr.rs): the app's SENSOR request is a wish; the
-// UI tick sets ux2sys 0x63 to 1 while the app runs in the foreground (panel dark included) and back to 0 on pause,
+// UI tick sets ux2sys 0x63 (0x6A on the Watch 3 Pro) to 1 while the app runs in the foreground (panel dark included) and back to 0 on pause,
 // exit, crash and force stop. The stock keeps no request count for the GPS (one mode, last writer wins), so a GPS
 // already on at the app's start (a stock workout, its list) is only read. The app thread hands out GPS events and
 // fixes. Coordinates are never logged.
@@ -18,7 +18,7 @@ static EMIT_AT: AtomicU32 = AtomicU32::new(0);
 static mut HOLD: Hold = Hold::new();
 
 // app thread (lv_submit)
-pub fn request(on: bool) -> i32 { #[cfg(feature = "wp3")] return crate::plat::E_NODEV; // GPS: M3
+pub fn request(on: bool) -> i32 {
     WANT.store(on, Ordering::Release);
     0
 }
@@ -32,7 +32,7 @@ fn stock_on() -> bool {
 }
 
 // UI thread
-pub fn tick(running: bool, paused: bool) { #[cfg(feature = "wp3")] return;
+pub fn tick(running: bool, paused: bool) {
     // off on a pause too: a stock workout started from a popup sees mode 1 and only reads, and the app's end must not
     // then write 0 under it
     let want = WANT.load(Ordering::Acquire) && running && !paused;
@@ -71,7 +71,7 @@ fn read() -> [u8; FIX_LEN] {
 }
 
 // app thread (lv_submit, GPS_FIX record in the app block): overwrites the payload with the latest fix
-pub fn fix(out: *mut u8) -> i32 { #[cfg(feature = "wp3")] return crate::plat::E_NODEV;
+pub fn fix(out: *mut u8) -> i32 {
     if !ON.load(Ordering::Acquire) {
         return E_PERM;
     }
@@ -81,7 +81,7 @@ pub fn fix(out: *mut u8) -> i32 { #[cfg(feature = "wp3")] return crate::plat::E_
 }
 
 // app thread (next_event): a GPS event every EMIT_MS while the app holds it, lit or dark
-pub fn due() -> Option<Event> { #[cfg(feature = "wp3")] return None;
+pub fn due() -> Option<Event> {
     let now = millis();
     if !ON.load(Ordering::Acquire) || now.wrapping_sub(EMIT_AT.load(Ordering::Relaxed)) < gps::EMIT_MS {
         return None;
@@ -113,7 +113,7 @@ pub fn level() -> Option<u8> {
 }
 
 // UI thread, app thread aborted
-pub fn stop() { #[cfg(feature = "wp3")] return;
+pub fn stop() {
     WANT.store(false, Ordering::Release);
     tick(false, false);
 }
