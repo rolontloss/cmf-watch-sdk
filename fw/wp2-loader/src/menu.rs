@@ -45,8 +45,14 @@ fn order() -> &'static Order {
     core::hint::black_box(&WP2_ORDER.names)
 }
 
-// the row key: the name's place in `order`, apps not in it after all of those; then the slot
+// the app that opens what lives on the phone: below everything that runs from the watch's own list
+const LIVE_APPS: &[u8] = b"Live Apps";
+
+// the row key: the name's place in `order`, apps not in it after all of those, LIVE_APPS last; then the slot
 pub fn rank(e: &Entry, order: &Order) -> (usize, u8) {
+    if &e.name[..usize::from(e.len)] == LIVE_APPS {
+        return (ORDER_MAX + 1, e.slot);
+    }
     let listed = order.iter().take_while(|n| n[0] != 0);
     (listed.clone().position(|n| *n == e.name).unwrap_or(ORDER_MAX), e.slot)
 }
@@ -597,6 +603,13 @@ mod tests {
         assert_eq!(rows.map(|e| e.name[0]), *b"cabd");
         rows.sort_unstable_by_key(|e| rank(e, &[[0; 24]; ORDER_MAX]));
         assert_eq!(rows.map(|e| e.slot), [0, 1, 2, 3], "no list: slot order");
+        rows[0].name = field(LIVE_APPS);
+        rows[0].len = LIVE_APPS.len() as u8;
+        order[0] = field(LIVE_APPS);
+        for order in [order, [[0; 24]; ORDER_MAX]] {
+            rows.sort_unstable_by_key(|e| rank(e, &order));
+            assert_eq!(&rows[3].name[..LIVE_APPS.len()], LIVE_APPS, "Live Apps stays last, listed or not");
+        }
         assert_eq!(core::mem::size_of::<OrderTable>(), 8 + 24 * ORDER_MAX);
     }
 
