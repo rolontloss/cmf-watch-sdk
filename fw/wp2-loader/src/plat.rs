@@ -242,7 +242,7 @@ mod wp3 {
         pub const ARC_VALUE: usize = M.arc_value as usize;
     }
 
-    /// What an ABI call with no Watch 3 Pro implementation yet returns (GPS, heart rate, phone media, the
+    /// What an ABI call with no Watch 3 Pro implementation yet returns (GPS, phone media, the
     /// music tile): -19 (ENODEV). Each is a milestone M3 item.
     pub const E_NODEV: i32 = -19;
     const E_IO: i32 = -5;
