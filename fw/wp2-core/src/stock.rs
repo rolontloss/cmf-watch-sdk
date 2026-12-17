@@ -212,6 +212,13 @@ pub const GPS_STATE: u32 = 0x3804_43F4;
 // the NMEA parser's info block (f64 lat +0x38, f64 lon +0x40, f32 altitude m +0x48, u32 fix quality +0x4C,
 // u32 satellites +0x50, u32 time to first fix s +0x54); cleared and refilled at every GGA, zeroed at mode 0.
 pub const GPS_INFO: u32 = 0x3801_6C40;
+// Motion (docs/recon.md, "Motion"): the accelerometer driver's batch descriptor (motion.rs DESC_LEN), filled by 0x10101EBC
+// about five times a second from boot on. 0: not on this model (no gyroscope, no stored zero offsets), callers check.
+pub const MOTION_DESC: u32 = 0x3801_10E8;
+pub const MOTION_ZERO: u32 = 0;
+pub const PROP_GYRO: u32 = 0;
+pub const GYRO_ON: u32 = 0;
+pub const GYRO_WRIST: u32 = 0;
 // The launcher's "return to watch face" (docs/recon.md, "Return to watch face"): u32 callback at RETURN_CB, set to
 // RETURN_CLOCK at launch; late-resume calls it when the panel was dark for ux2sys 0x9C seconds, unless it is 0.
 pub const RETURN_CB: u32 = 0x3801_9B10;

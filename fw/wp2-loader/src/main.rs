@@ -31,6 +31,8 @@ mod memory;
 mod music;
 mod menu;
 #[cfg(target_os = "none")]
+mod motion;
+#[cfg(target_os = "none")]
 mod motor; #[cfg(target_os = "none")] mod plat;
 #[cfg(target_os = "none")]
 mod owner;
@@ -416,6 +418,7 @@ mod view {
         svc::tick(app::running(), app::paused());
         crate::hr::tick(app::running(), app::paused());
         crate::gps::tick(app::running(), app::paused());
+        crate::motion::tick(app::running(), app::paused());
         crate::status::tick();
         crate::media::tick(app::running(), app::paused());
         crate::audio::tick(app::running(), app::paused());

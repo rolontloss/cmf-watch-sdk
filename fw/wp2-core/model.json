@@ -258,7 +258,12 @@
     "hr_owner": {"kind": "ram", "value": "0x3804b30f"},
     "hr_bpm": {"kind": "ram", "value": "0x3804b310"},
     "gps_state": {"kind": "ram", "value": "0x380443f4"},
-    "gps_info": {"kind": "ram", "value": "0x38016c40"}
+    "gps_info": {"kind": "ram", "value": "0x38016c40"},
+    "motion_desc": {"kind": "ram", "value": "0x380110e8"},
+    "motion_zero": {"kind": "ram", "value": null},
+    "prop_gyro": {"kind": "prop", "value": null},
+    "gyro_on": {"kind": "ram", "value": null},
+    "gyro_wrist": {"kind": "ram", "value": null}
   },
   "wp3": {
     "name": {"kind": "text", "value": "wp3"},
@@ -519,6 +524,11 @@
     "hr_owner": {"kind": "ram", "value": "0x38064da2"},
     "hr_bpm": {"kind": "ram", "value": "0x38064da3"},
     "gps_state": {"kind": "ram", "value": "0x38084d48"},
-    "gps_info": {"kind": "ram", "value": "0x38011400"}
+    "gps_info": {"kind": "ram", "value": "0x38011400"},
+    "motion_desc": {"kind": "ram", "value": "0x38017c48"},
+    "motion_zero": {"kind": "ram", "value": "0x2ff9c16c"},
+    "prop_gyro": {"kind": "prop", "value": "0x6e"},
+    "gyro_on": {"kind": "ram", "value": "0x38084d3f"},
+    "gyro_wrist": {"kind": "ram", "value": "0x3800a3a7"}
   }
 }

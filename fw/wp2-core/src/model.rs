@@ -448,6 +448,16 @@ model! {
     hr_bpm: Option<u32> = Ram,
     gps_state: Option<u32> = Ram,
     gps_info: Option<u32> = Ram,
+    /// the motion sensor driver's batch descriptor (`motion::desc`)
+    motion_desc: Option<u32> = Ram,
+    /// i16 x 6: the stored zero offsets the stock subtracts from raw samples (accel, gyro)
+    motion_zero: Option<u32> = Ram,
+    /// u32 1 on, 0 off
+    prop_gyro: Option<u32> = Prop,
+    /// u8: the gyroscope runs
+    gyro_on: Option<u32> = Ram,
+    /// u8: the stock's wrist gestures want the gyroscope
+    gyro_wrist: Option<u32> = Ram,
 }
 
 /// CMF Watch Pro 2, JX402 1.0.0.73.
@@ -758,6 +768,12 @@ pub const WP2: Model = Model {
     hr_bpm: Some(stock::HR_BPM),
     gps_state: Some(stock::GPS_STATE),
     gps_info: Some(stock::GPS_INFO),
+    motion_desc: Some(stock::MOTION_DESC),
+    // the stock corrects nothing here (0x10102EF0), and there is no gyroscope
+    motion_zero: None,
+    prop_gyro: None,
+    gyro_on: None,
+    gyro_wrist: None,
 };
 
 /// Watch 3 Pro, jx402_08 1.0.1.77 (PLAN.md section 1; H and M rows only).
@@ -1184,6 +1200,17 @@ pub const WP3: Model = Model {
     // source: disasm getter 0x100DDAEC (property 0x69) returns 0x380113D0, the copy published after each GGA; from
     // +0x30 on it has the Watch Pro 2 block's layout (lat +0x68 .. time to first fix +0x84)
     gps_info: Some(0x3801_1400),
+    // source: disasm + emu (`a`, `w`): literal of the driver's batch handler (0x101070FC)
+    motion_desc: Some(0x3801_7C48),
+    // source: RAM code 0x2FF998DC (accel, +0x1B4) and 0x2FF99934 (gyro, +0x1BA), base 0x2FF9BFB8, called from the
+    // conversion 0x10108120
+    motion_zero: Some(0x2FF9_C16C),
+    // source: disasm setter 0x101D6E5F -> on 0x101AD2E8, off 0x101AD300; both run in the emulator
+    prop_gyro: Some(0x6E),
+    // source: literal of both
+    gyro_on: Some(0x3808_4D3F),
+    // source: disasm check_running_drive 0x101AD9D0: the byte at 0x3800A370 + 0x37
+    gyro_wrist: Some(0x3800_A3A7),
 };
 
 pub const MODELS: [&Model; 2] = [&WP2, &WP3];
@@ -1380,6 +1407,9 @@ mod tests {
     #[test]
     fn unknowns_are_explicit() {
         let f = fields(&WP3);
+        for name in ["motion_zero", "prop_gyro", "gyro_on", "gyro_wrist"] {
+            assert_eq!(fields(&WP2)[name].1, Val::Unknown, "{name}");
+        }
         for name in ["lv_arc_get_value", "rtc_get_time", "wgt_free_id", "sport1_scene"] {
             assert_eq!(f[name].1, Val::Unknown, "{name}");
         }

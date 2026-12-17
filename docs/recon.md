@@ -452,7 +452,7 @@ ux2sys property table `0x101F4274` dumped (0x91 entries `{set, get, u16 size}`);
 | Battery | power supply props through `0x101CE6FC` (prop 3 capacity), `0x101CE702` (prop 0 status: 3 charging, 4 full, 2 discharging), `0x101CE70E` (prop 4 DC5V); ux2sys `0x0A` (3 B: percent, status code, low flag) adds low-battery bookkeeping, `0x0B` = DC5V > 0 | high |
 | Wake locks | `0x101B59A8(id)` sets bit `id` in the words at `0x38007708 + 0x40 + 4 · (id / 32)` and takes the full wake lock on the first one; `0x100C1858(id)` clears it, the last one calls `sys_wake_unlock` (restarts the auto-sleep time). `0x100C1738` (AT `SETWAKELOCK 0`) then blanks at once when the timeout ran out. Ids are view ids (`0x1C`, `0x43`, `0x63`, `0x6B`, `0xF6` …) plus `0x113`, `0x11F` (AT), `0x123`; `0xF0` is unused | high |
 | ux2sys properties | get `0x100E082C(prop, out)` and set `0x100E08B8(prop, in, size)` assert (and reset) on an id > `0x9E` or a NULL handler. `0x06`/`0x07` screen-on and active time (`0x07` → `set_autosleep_time`), `0x08` temporary active time, `0x0C` BT connected, `0x2B` g-sensor sample, `0x62` GPS info, `0x63` GPS mode, `0x02` HR mode | medium |
-| Accelerometer | property `0x2B` copies 24 B from `0x3800C9C8`; with emulator input `a 100 -200 1000` it stayed zero without a stock consumer | high (emulator) |
+| Accelerometer | property `0x2B` copies 24 B from `0x3800C9C8`; it runs from boot on ("Motion" below) | high (emulator) |
 
 ## Screen-off and the app view
 
@@ -640,6 +640,29 @@ Read from the disassembly and proven in the emulator with `gps-probe` and a synt
 | State | u8 `0x38084D49`: 2 after an enable (`0x101AF2B0`), then 3 while it runs, 0 after a disable (`0x101AF660`). u8 `0x38084D4B` = mode last asked for, reapplied when the running mode ends |
 | Info block | the parser (`0x100316C0`) fills `0x38020C68`, `0xA8` B; a delayed work item (`0x101AF6B4`) started at each GGA copies it to `0x380113D0`, which the getter of property `0x69` (`0x100DDAEC`) returns. A disable clears both |
 | Layout | f64 latitude `+0x68`, f64 longitude `+0x70`, f32 altitude `+0x78`, u32 fix quality `+0x7C`, u32 satellites `+0x80`, u32 time to first fix `+0x84`: the Watch Pro 2's cells, `0x30` later. The loader's `gps_info` is therefore `0x380113D0 + 0x30` |
+
+## Motion
+
+Static (capstone on both stock `app.bin`s) and the emulator with `QEMU_WP2_LIVE_SENSORS=1`: without that switch the
+emulator's accelerometer answers zeros whatever `a x y z` says, which an earlier note here read as "no stock consumer".
+API built on this: `docs/abi-1.4.md`, "Motion".
+
+| Item | Watch Pro 2 `1.0.0.73` | Watch 3 Pro `1.0.1.77` |
+|---|---|---|
+| Who runs it | the boot code `0x100545E4` requests the step and raise-to-wake algorithms; accelerometer request count `0x3801A5D0` is 1 from then on | same idea (algorithms 61, 51), count `0x3802612C` |
+| Batch descriptor | `0x380110E8`, filled by the driver's handler `0x10101EBC` | `0x38017C48`, handler `0x101070FC` |
+| Descriptor | u32 `0x00280100`, u16 bytes per sample, u16 samples, u32 pointer, u32 0, u32 ms | same |
+| A batch | 5 samples of 6 B (i16 × 3), half of the DMA ring; about 4.8 batches a second in the emulator | 5 samples of 12 B (gyroscope i16 × 3, accelerometer i16 × 3), same rate |
+| Stock conversion | `0x10102EF0`: X = raw Y, Y = raw X, Z = −raw Z; 12 bits left-aligned, 4096 per g | `0x10108120`: X = −raw Y, Y = raw X, Z = raw Z, after subtracting the stored zeros; 0.244 mg and 0.07 °/s per step |
+| Stored zeros | none | i16 × 6 at `0x2FF9C16C` (accelerometer, gyroscope), used by the RAM code `0x2FF998DC` and `0x2FF99934` |
+| Latest sample | `0x3800C9C8`, f32 × 3 in g (property `0x2B`) | `0x38010FD8`, f32 × 6 in g and °/s (property `0x2E`) |
+| Gyroscope | none | ux2sys property **`0x6E`** (setter `0x101D6E5F`, u32): on `0x101AD2E8`, off `0x101AD300`; u8 `0x38084D3F` = runs. One flag, no request count |
+| Stock owner of the gyroscope | | the wrist gestures: `check_running_drive` (`0x101AD9D0`) switches it while u8 `0x3800A3A7` is 1 |
+
+The emulator's `a` and `w` are the chip's axes on the Watch 3 Pro and the stock's on the Watch Pro 2, so `a 100 -200 1000`
+reads `200 100 1000` on the former.
+
+While the gyroscope switches, the accelerometer's range changes too, and the batch around it reads as a jolt of up to 2 g.
 
 ## Widget cards (face swipe left)
 

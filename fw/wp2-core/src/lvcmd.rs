@@ -709,6 +709,12 @@ pub fn gps_fix(buf: &[u8]) -> bool {
     buf.len() == 4 + crate::gps::FIX_LEN && buf[..4] == [0x18, crate::gps::FIX_LEN as u8, 0, 0]
 }
 
+/// MOTION record (op 0x21, handle 0, payload = `motion::LEN` bytes the loader overwrites with the latest batch), alone
+/// in a batch (docs/abi-1.4.md, "Motion"). On an older loader op 0x21 is `Malformed` (-22).
+pub fn motion(buf: &[u8]) -> bool {
+    buf.len() == 4 + crate::motion::LEN && buf[..4] == [0x21, crate::motion::LEN as u8, 0, 0]
+}
+
 /// LV_DIR_LEFT / LV_DIR_RIGHT.
 pub const DIR_LEFT: u8 = 1;
 pub const DIR_RIGHT: u8 = 2;
@@ -1376,6 +1382,22 @@ mod tests {
         assert_eq!(validate(cmf_wp2_app::HEART_ON, &Table::new(), 0), Err(Error::Malformed));
         assert_eq!(sensor(cmf_wp2_app::GPS_ON), Some((crate::gps::SENSOR_GPS, true)));
         assert_eq!(sensor(cmf_wp2_app::GPS_OFF), Some((crate::gps::SENSOR_GPS, false)));
+    }
+
+    #[test]
+    fn motion_records() {
+        use crate::motion::{LEN, SENSOR_ACCEL, SENSOR_GYRO};
+        assert_eq!(sensor(cmf_wp2_app::ACCEL_ON), Some((SENSOR_ACCEL, true)));
+        assert_eq!(sensor(cmf_wp2_app::ACCEL_OFF), Some((SENSOR_ACCEL, false)));
+        assert_eq!(sensor(cmf_wp2_app::GYRO_ON), Some((SENSOR_GYRO, true)));
+        assert_eq!(sensor(cmf_wp2_app::GYRO_OFF), Some((SENSOR_GYRO, false)));
+        let mut buf = [0u8; 4 + LEN];
+        buf[..4].copy_from_slice(&[0x21, 68, 0, 0]);
+        assert!(motion(&buf));
+        assert!(!motion(&buf[..71]), "exact length");
+        assert_eq!(validate(&buf, &Table::new(), 0), Err(Error::Malformed));
+        buf[2] = 1;
+        assert!(!motion(&buf), "handle 0 only");
     }
 
     #[test]

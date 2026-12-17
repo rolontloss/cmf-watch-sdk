@@ -42,6 +42,10 @@ pub const GPS: u8 = 11;
 /// The finger at `x`, `y` while it is down, after [`Api::touch_moves`]: between TOUCH_DOWN and
 /// TOUCH_UP, only when it moved, never more than one waiting (its point is the latest when read).
 pub const TOUCH_MOVE: u8 = 12;
+/// Motion, about five times a second after [`Api::accelerometer`]`(true)` or [`Api::gyroscope`]`(true)`: `x`, `y`,
+/// `delta` = the newest acceleration X, Y, Z in mg (1000 = 1 g). Every sample since the last event, and the
+/// gyroscope, come from [`Api::motion`].
+pub const MOTION: u8 = 13;
 /// `BUTTON`'s `x`: 0 the crown press, 1 the back swipe (loader 3 on; before, both 0).
 pub const FROM_SWIPE: i16 = 1;
 
@@ -67,6 +71,14 @@ pub static HEART_OFF: &[u8] = &[0x13, 2, 0, 0, 1, 0];
 pub static GPS_ON: &[u8] = &[0x13, 2, 0, 0, 2, 1];
 #[doc(hidden)]
 pub static GPS_OFF: &[u8] = &[0x13, 2, 0, 0, 2, 0];
+#[doc(hidden)]
+pub static ACCEL_ON: &[u8] = &[0x13, 2, 0, 0, 3, 1];
+#[doc(hidden)]
+pub static ACCEL_OFF: &[u8] = &[0x13, 2, 0, 0, 3, 0];
+#[doc(hidden)]
+pub static GYRO_ON: &[u8] = &[0x13, 2, 0, 0, 4, 1];
+#[doc(hidden)]
+pub static GYRO_OFF: &[u8] = &[0x13, 2, 0, 0, 4, 0];
 /// STATUS records (docs/abi-1.4.md, "Status bar").
 #[doc(hidden)]
 pub static STATUS_ON: &[u8] = &[0x1F, 1, 0, 0, 1];
@@ -112,6 +124,48 @@ impl GpsFix {
             sats: b[17],
             ttff_s: u16::from_le_bytes([b[18], b[19]]),
         }
+    }
+}
+
+/// Most samples in one [`Motion`].
+pub const MOTION_SAMPLES: usize = 5;
+#[doc(hidden)]
+pub const MOTION_LEN: usize = 8 + MOTION_SAMPLES * 12;
+
+/// One motion sample, X Y Z in the stock's watch axes. Lying still with the face up, `accel` is about `[0, 0, 1000]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MotionSample {
+    /// Acceleration in mg (1000 = 1 g).
+    pub accel: [i16; 3],
+    /// Turning speed in 0.1 degrees per second; zeros when [`Motion::gyro`] is false.
+    pub gyro: [i16; 3],
+}
+
+/// The latest batch of motion samples (docs/abi-1.4.md, "Motion").
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    /// The watch's clock at the batch; the same value twice = the same batch.
+    pub ms: u32,
+    /// The gyroscope runs, so `gyro` in the samples is real.
+    pub gyro: bool,
+    count: u8,
+    batch: [MotionSample; MOTION_SAMPLES],
+}
+
+impl Motion {
+    /// Oldest first, 25 a second.
+    pub fn samples(&self) -> &[MotionSample] {
+        &self.batch[..usize::from(self.count).min(MOTION_SAMPLES)]
+    }
+
+    #[doc(hidden)]
+    pub fn from_bytes(b: &[u8; MOTION_LEN]) -> Motion {
+        let mut m = Motion { ms: u32::from_le_bytes([b[0], b[1], b[2], b[3]]), gyro: b[5] != 0, count: b[4], ..Motion::default() };
+        for (s, b) in m.batch.iter_mut().zip(b[8..].chunks_exact(12)) {
+            let v = |i: usize| i16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
+            *s = MotionSample { accel: [v(0), v(1), v(2)], gyro: [v(3), v(4), v(5)] };
+        }
+        m
     }
 }
 
@@ -411,6 +465,46 @@ impl Api {
         }
         let b = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(BUF)) };
         Some(GpsFix::from_bytes(b[4..].try_into().unwrap()))
+    }
+
+    /// Hands this app the accelerometer (`true`) or stops; while the app runs in the foreground a [`MOTION`] event comes
+    /// about five times a second. Off at every launch, on `PAUSE` (and on again on `RESUME`) and at exit. The watch
+    /// itself always runs this sensor, so it costs only the app's own work. `0`, or `-22` on an older loader (ABI 1.3, no
+    /// `abi_minor` change).
+    pub fn accelerometer(&self, on: bool) -> i32 {
+        self.motion_sensor(if on { ACCEL_ON } else { ACCEL_OFF })
+    }
+
+    /// Turns the gyroscope on (`true`) or off for this app: [`MOTION`] events as with [`Api::accelerometer`], and
+    /// [`Api::motion`] carries the turning speed too. Same lifecycle; one the stock's wrist gestures already run is
+    /// only read. Costs battery. `0`; `-19` on a watch without one (Watch Pro 2); `-22` on an
+    /// older loader.
+    pub fn gyroscope(&self, on: bool) -> i32 {
+        self.motion_sensor(if on { GYRO_ON } else { GYRO_OFF })
+    }
+
+    fn motion_sensor(&self, r: &'static [u8]) -> i32 {
+        if self.abi_minor < 2 {
+            return -22;
+        }
+        (self.lv_submit)(r.as_ptr(), r.len())
+    }
+
+    /// The latest batch of motion samples: call it at every [`MOTION`] event to get them all. `None` while the app has
+    /// asked for neither sensor, in the half second after the gyroscope
+    /// switched, and on an older loader.
+    pub fn motion(&self) -> Option<Motion> {
+        if self.abi_minor < 2 {
+            return None;
+        }
+        static mut BUF: [u8; 4 + MOTION_LEN] = [0; 4 + MOTION_LEN];
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        buf[..4].copy_from_slice(&[0x21, MOTION_LEN as u8, 0, 0]);
+        if (self.lv_submit)(buf.as_ptr(), buf.len()) != 0 {
+            return None;
+        }
+        let b = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(BUF)) };
+        Some(Motion::from_bytes(b[4..].try_into().unwrap()))
     }
 
     /// Sends a music command to the phone ([`MEDIA_PLAY`], [`MEDIA_PAUSE`], [`MEDIA_PREV`], [`MEDIA_NEXT`],
@@ -1019,6 +1113,17 @@ mod tests {
         assert_eq!((api.heart_rate(true), api.heart_rate(false)), (11, 10));
         api.abi_minor = 1;
         assert_eq!(api.heart_rate(true), -22);
+    }
+
+    #[test]
+    fn motion_records() {
+        let api = table(ABI, ABI_MINOR);
+        api.lv_submit = sensor;
+        assert_eq!((api.accelerometer(true), api.accelerometer(false), api.gyroscope(true)), (11, 10, 11));
+        api.lv_submit = refuse;
+        assert_eq!(api.motion(), None, "older loader");
+        api.abi_minor = 1;
+        assert_eq!((api.accelerometer(true), api.gyroscope(true), api.motion()), (-22, -22, None));
     }
 
     extern "C" fn echo(buf: *const u8, len: usize) -> i32 {
