@@ -21,12 +21,8 @@ pub fn entry(slot: u8, raw: &[u8; HEADER_SIZE]) -> Option<Entry> {
     Some(Entry { slot, name: h.name, len, version: h.version, size: h.image_size, features: 0 })
 }
 
-// The phone's app order (docs/app-order.md): package name fields, NUL-padded as in the header; the first all-zero
-// field ends the list. It lives in the loader image behind ORDER_MAGIC: the phone patches it into the loader
-// package and installs that, so it needs no stub change and survives reboots.
-pub const ORDER_MAX: usize = 16;
-pub const ORDER_MAGIC: &[u8; 8] = b"WP2ORDER";
-pub type Order = [[u8; 24]; ORDER_MAX];
+// The phone's app order (docs/app-order.md), in this loader's image; wp2_core::order has the format.
+pub use wp2_core::order::{Order, ORDER_MAGIC, ORDER_MAX};
 
 #[repr(C)]
 pub struct OrderTable {
@@ -47,8 +43,7 @@ fn order() -> &'static Order {
 
 // the row key: the name's place in `order`, apps not in it after all of those; then the slot
 pub fn rank(e: &Entry, order: &Order) -> (usize, u8) {
-    let listed = order.iter().take_while(|n| n[0] != 0);
-    (listed.clone().position(|n| *n == e.name).unwrap_or(ORDER_MAX), e.slot)
+    (wp2_core::order::place(&e.name, order), e.slot)
 }
 
 // Entries are packed from index 0 in the phone's order; row i shows entries[i].
@@ -110,22 +105,11 @@ pub fn scan() -> [Option<Entry>; ROWS] {
 // Label texts, NUL-terminated for lv_label_set_text.
 pub type Text = [u8; 26];
 
-// A store app's package name is its folder name: "word-guess" shows as "Word Guess". Any other name shows as it is.
+// "word-guess" shows as "Word Guess" (wp2_core::order::title).
 pub fn name_text(e: &Entry) -> Text {
     let mut t = [0; 26];
-    let name = &mut t[..usize::from(e.len)];
-    name.copy_from_slice(&e.name[..usize::from(e.len)]);
-    if name.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_')) {
-        let mut start = true;
-        for b in name {
-            if matches!(*b, b'-' | b'_') {
-                *b = b' ';
-            } else if start {
-                *b = b.to_ascii_uppercase();
-            }
-            start = *b == b' ';
-        }
-    }
+    t[..usize::from(e.len)].copy_from_slice(&e.name[..usize::from(e.len)]);
+    wp2_core::order::title(&mut t[..usize::from(e.len)]);
     t
 }
 
@@ -630,18 +614,9 @@ mod tests {
     }
 
     #[test]
-    fn store_names_become_titles() {
-        let title = |name: &str| {
-            let t = name_text(&entry(0, &header(name.as_bytes(), 0)).unwrap());
-            String::from_utf8(cstr(&t).to_vec()).unwrap()
-        };
-        for (name, want) in [
-            ("word-guess", "Word Guess"), ("tic-tac-toe", "Tic Tac Toe"), ("my_app", "My App"), ("snake", "Snake"),
-            ("twenty48", "Twenty48"), ("Live Apps", "Live Apps"), ("Wi-Fi", "Wi-Fi"), ("did i?", "did i?"),
-            ("\u{e9}t\u{e9}", "\u{e9}t\u{e9}"),
-        ] {
-            assert_eq!(title(name), want);
-        }
+    fn names_show_as_titles() {
+        // the rule itself: wp2_core::order tests
+        assert_eq!(cstr(&name_text(&entry(0, &header(b"word-guess", 0)).unwrap())), b"Word Guess");
     }
 
     #[test]
