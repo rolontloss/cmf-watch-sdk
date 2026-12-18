@@ -268,6 +268,11 @@ class Verifier:
         self.check("view_layout", shape and core is not None, "posts the layout message")
         if m.view_msg_layout is not None:
             self.check("view_msg_layout", shape, "view_layout posts it")
+        # view_pop: push {r3, r4, r5, lr}, the stack count byte at +0xA0, -61 (mvn r5, #0x3c) at depth 1
+        pop = m.view_pop & ~1
+        hws = [img.u16(pop + i) for i in range(0, 0x40, 2)]
+        shape = hws[0] == 0xB538 and 0xF894 in hws and (0xF06F, 0x053C) in zip(hws, hws[1:])
+        self.check("view_pop", shape and m.view_pop & 1 == 1, "pops while the count at +0xA0 is over 1, else -61")
         # suspend / wake: `movs r1, #msg` then a call of view_post (`movs r3, #0 ; b.w post_core`)
         if core is None or m.view_msg_suspend is None:
             return

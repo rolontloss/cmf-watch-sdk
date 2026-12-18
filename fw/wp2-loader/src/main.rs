@@ -326,18 +326,15 @@ mod view {
         st().touching = to_app(Event { kind: TOUCH_DOWN, x: c(x), y: c(y), ..Event::default() });
     }
 
-    // The stock view-stack pop (0x101897FC, the launcher's right swipe calls it after 0x101D7358, docs/recon.md
-    // "Launcher key handler"), from a one-shot LVGL timer: it deletes this view at once, so this block's code and
-    // timer must not be on the stack then. It reads no argument (the timer passes itself)
+    // The stock view-stack pop (`model.view_pop`; the launcher's right swipe ends in it, docs/recon.md "Launcher key
+    // handler"), from a one-shot LVGL timer: it deletes this view at once, so this block's code and timer must not be
+    // on the stack then. It reads no argument (the timer passes itself)
     fn back_later() {
-        #[cfg(not(feature = "wp3"))]
-        {
-            const VIEW_POP: u32 = 0x1018_97FD;
-            const REPEAT_COUNT: usize = 0x10; // lv_timer_t (docs/recon-lvgl.md)
-            let t = stock!(crate::plat::stock::LV_TIMER_CREATE, fn(u32, u32, *mut c_void) -> *mut u8)(VIEW_POP, 0, core::ptr::null_mut());
-            if !t.is_null() {
-                unsafe { (t.add(REPEAT_COUNT) as *mut i32).write(1) };
-            }
+        const REPEAT_COUNT: usize = 0x10; // lv_timer_t (docs/recon-lvgl.md)
+        let pop = crate::plat::HEAP_MODEL.view_pop;
+        let t = stock!(crate::plat::stock::LV_TIMER_CREATE, fn(u32, u32, *mut c_void) -> *mut u8)(pop, 0, core::ptr::null_mut());
+        if !t.is_null() {
+            unsafe { (t.add(REPEAT_COUNT) as *mut i32).write(1) };
         }
     }
 
