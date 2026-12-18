@@ -41,7 +41,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 18 = the previous screen under the back swipe, the page cut to its circle (underlay.rs)
 // 19 = Cinder: a new screen opened by a tap slides in from the right over the old one (open.rs); stub header
 //      version 9
-pub const STUB_VERSION: u32 = 19;
+// 20 is left to another change (BLE disconnect vibration)
+// 21 = Watch 3 Pro: a row per installed app first in the stock app list (firmwares/fmc/wp3-stub applist.rs); the
+//      Watch Pro 2 stub is unchanged
+pub const STUB_VERSION: u32 = 21;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)

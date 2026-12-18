@@ -1,9 +1,9 @@
 #![no_std]
 #![no_main]
-// Watch 3 Pro (jx402_08 1.0.1.77): the watch face guard (wp2-core wfguard.rs), an "Apps" entry in the stock app
-// list (applist.rs) and the stub's view `model::WP3.menu_view` (menu.rs). `wp2apps firmware --model wp3` appends this
-// at 0x102BD280, points the stock's calls and app-list update slots at the header's hooks and adds a view-table
-// record for the view (src/wp2apps/firmware.py, GUARD_WP3, WP3_APPLIST, add_stub_wp3). Version 3 adds the boot hook
+// Watch 3 Pro (jx402_08 1.0.1.77): the watch face guard (wp2-core wfguard.rs), a row per installed app and an "Apps"
+// entry in the stock app list (applist.rs), and the stub's view `model::WP3.menu_view` (menu.rs). `wp2apps firmware
+// --model wp3` appends this at 0x102BD280, points the stock's calls and app-list update slots at the header's hooks
+// and adds a view-table record for the view (src/wp2apps/firmware.py, GUARD_WP3, WP3_APPLIST, add_stub_wp3). Version 3 adds the boot hook
 // (StubRam in the top 4 KiB of the ResFbHeap, which the patch shrinks by that much) and the install channel (ble.rs).
 mod applist;
 mod ble;

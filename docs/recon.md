@@ -340,6 +340,52 @@ array again by the formula above, hides the stock icons it leaves out, sets `+0x
 a last left icon. Then it updates the layout, scrolls to the restored position (clamped by LVGL) and sends event
 11 once for the zoom. `+0x138` and the 25 image descriptors stay stock.
 
+### Watch 3 Pro (1.0.1.77): a row per app (stub 21)
+
+Capstone on the stock app.bin (sha256 `815a21fc…`) from the List style's layout and update, matched to the WP2 code
+above; the same shape with other addresses, more entries and three optional ones. `model::WP3` holds every value the
+stub uses.
+
+| Item | Value | Confidence |
+|---|---|---|
+| Entries | `0x10215788`, flash, **30 × 12 B** `{u32 icon_res_id, u32 label_res_id, u32 target}` (literal `0x1004673C`) | high |
+| `target` | `< 0x118` → `view_open(target, 0)` (`0x1019DEB1`), else a Thumb function; 0 does nothing. Views: 0 `0x6A`, 3 `0xF1`, 10 `0xFB`, 11 `0xED`, 14 `0xDC`, 15 `0xC5`, 16 `0x90`, 17 `0x88`, 19 `0x8C`, 20 `0xCF`, 21 `0x1C`, 22 `0x61`, 23 `0x81`, 24 `0xCD`, 25 `0xCE`, 26 `0x86`, 27 `0x43`, 28 `0x44`, 29 `0x4D`; functions at the others | high |
+| Count | `data+8` = 30; entries 11, 9 and 10 are shown only while flag bits 0, 1, 2 of `data+0x290` are set (layout `0x1004725C`), so 27 to 30 rows; the update `0x10047350` reads two of the flags from properties `0xA6`/`0xCF` and rebuilds (`lv_obj_clean(screen)`, then the layout) only when they changed | high |
+| View data (list) | `*(view+0x14)`: `+0` screen, `+4` scroll container (rows in entry order, hidden entries skipped), `+8` u8 count, `+0xC` 30 × `lv_img_dsc_t` (12 B), `+0x174` 30 × `TextRec`, `+0x264` label `lv_style_t`, `+0x26C` font, `+0x274` line height (47), `+0x290` flags | high |
+| Styles | List: ops `0x10215A60` (layout `0x10047165` at `+4`, update `0x10047351` at `+8` = the hook slot `0x10215A68`). Grid: ops `0x10215940`, layout `0x10046B6D`, update `0x10046D99` at `0x10215948`; 160 px icons, three per row | high |
+| Row (layout `0x10047164`) | `row = lv_obj_create(cont)` (`0x10138B49`), `user_data(+0x10) = i`, size `0x18A × icon.h`, click cb on event 4, first row `lv_obj_align(1, 0x10, 0x50)`, then `lv_obj_align_to(row, prev, 0xD, 0, 8)` (`0x10139C45`); image `0x10041959` + flag `0x4000` + set_src `0x101C675D`; label `0x1014BB49`, size `(0x172 − icon.w) × data[+0x274]`, style `data+0x264`, long mode `0x1014C611(3)`, `0x1014C5D1(&TextRec)`, scroll setup `0x101ECE0B(0, −1, 0)`, flag `0x4000`, `lv_obj_align_to(lab, img, 0x14, 0x18, 0)` | high |
+| Click | event 4 → `0x10046FE4`: `user_data` of the event's object (u16) → ops `0x102158F0` `+0xC` = `0x100466E4(index)`: `index ≤ 0x1D`, `table[index].target` | high |
+| Fisheye | container event 11 → `0x10047008` (user data `data`): walks **every** child of the container (`spec_attr->children`, count at `+4`), child 0 is the image (zoom `0x101C6801`), child 1 the label (opacity `0x101E664F`), x by `0x101E4D55`; only children with `y1 < 0x1D2` and `y2 ≥ 0`. No user data read. Run once by the layout with code 10 | high |
+| Back | the view-stack pop `0x1019DC28` (`model.view_pop`): stack count at `+0xA0`, `≤ 1` returns −61, else pops; the same shape as WP2 `0x101897FC` (`tests/test_model_stock.py` checks both); called after the world clock's `wcd view_stack_pop` log (`0x1007D4DA`) | high (static), emulator below |
+
+The hook: the update slot `0x10215A68` points to the stub's `wp3_applist_list`, which runs the stock update and
+then puts our rows after the stock ones as more children of the container: a row per installed app (its package
+icon, 96 px like the stock icons, and its name as a title), then "Apps". The rows are chained from the top (ours
+first, at the stock first row's spot), then every stock row in its order, and one event 11 runs the fisheye on all of
+them. Each of our rows carries a mark in its user data (`0xA5 << 24 | slot << 16 | header CRC & 0xFFFF`, Apps
+`0xA5FF0000`; stock rows hold 0..0x1D, the click path reads only those). The stock update runs at every open of the
+list without rebuilding, so the hook compares the marks with the apps on NAND (headers, then the phone's order from
+the loader package's `WP2ORDER` table, docs/app-order.md) and replaces our rows only when they differ: an install, a
+remove, an update or a new order shows at the next open of the list. A child after the stock rows without our mark
+leaves the list stock.
+
+A tap on an app row sets `StubRam.launch = (slot + 1) | LAUNCH_BACK` and opens view `0x147`; the loader starts the
+app at LAYOUT and, when it ends with code 0, pops the view stack through `model.view_pop` from a one-shot LVGL timer
+(as on WP2), so the list comes back where it was. An app that ends with an error leaves the loader's menu on screen
+with `Error <code>`. A loader before this change has no pop on the Watch 3 Pro: the app's last frame stays until a
+right swipe.
+
+Emulator (`wp3-stock` profile, stub 21, loader with `view_pop`, four apps: three with icons, one without): the rows
+come first with their icons and titles; a tap on each of the first three rows starts that slot (`StubRam.running_slot`)
+and a crown press ends it with `view_stack: jump 327 -> 18`, the list where it was; the crown (`r -80` = key 0x1E)
+scrolls from our rows into the stock ones with the stock fisheye; "Apps" opens the loader menu and a right swipe comes
+back; a remove, a new install and an ordered loader each show at the next open; the list opens 8 ms after the jump
+with four apps (guest clock, order table read included); five guest minutes on the list and the face, no fault.
+
+Grid style: unchanged, the "Apps" icon only. The grid's 30-pointer object array (`+0x16C`) is followed by the
+container pointer, and both its place function `0x101C70EB` and its scroll handler read one pointer per child, so
+more icons than free array slots (30 minus the entries shown, at most 3) cannot be added without replacing both.
+
 ## Plan 2, task 7: app thread, time, crown and touch
 
 Ghidra (`scripts/recon/decomp`) on `0x101BE1A2`, `0x10146060`, `0x10105C90`, `0x1019B2D8`, `0x1018B234`, the knob

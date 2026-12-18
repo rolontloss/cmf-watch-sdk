@@ -105,6 +105,13 @@ Grid View (Settings > App view, the stock waterfall style) has the same 25 icons
 `applist::grid_apps(data, keep)` (a firmware's own `applist_grid_layout`) puts an icon per installed app first and
 hides the stock icons not in `keep`.
 
+Watch 3 Pro (FMC, stub 21): the List style always shows a row per installed app first, with its package icon and its
+name as a title (`word-guess` as "Word Guess"), in the phone's order (`docs/app-order.md`), then the "Apps" row (the
+loader's menu), then every stock row; no stock row is hidden. A tap starts the app and its end comes back to the list
+as above (a loader with the Watch 3 Pro back pop, `model.view_pop`; an older one leaves the app's last frame until a
+right swipe). The rows follow installs, removes and order changes at the next open of the list. Grid View keeps the
+single "Apps" icon (`docs/recon.md`, "Watch 3 Pro (1.0.1.77): a row per app").
+
 Release: FMC and Cinder go through `.github/workflows/fmc-release.yml` and `scripts/publish-fmc`. Cinder is the model
 `cinder` there, firmware only (it takes the Watch Pro 2 App Loader): one FMC record of kind `custom` (FMC Companion
 offers only the newest `patched` record, so FMC users are never offered Cinder), its id in the repository variable
