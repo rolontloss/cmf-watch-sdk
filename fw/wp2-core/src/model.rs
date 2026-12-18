@@ -157,6 +157,8 @@ model! {
     view_open: u32 = Func,
     /// posts "layout" for a view id
     view_layout: u32 = Func,
+    /// pops the view stack (top -> top - 1, nothing at depth 1): the stock back swipe's pop
+    view_pop: u32 = Func,
     /// highest view id in the stock table: the stub's ids go above it
     stock_view_id_max: u32 = Id,
     /// the loader's view (also its wake-lock id)
@@ -502,6 +504,8 @@ pub const WP2: Model = Model {
     view_end_literals: &[0x1018_BC28, 0x1018_DF40],
     view_open: stock::VIEW_OPEN,
     view_layout: stock::VIEW_LAYOUT,
+    // source: recon "Back navigation" (0x101897FC: count at +0xA0, <= 1 returns -61)
+    view_pop: 0x1018_97FD,
     // own: max u16 id of the 162 stock records
     stock_view_id_max: 0xED,
     menu_view: layout::VIEW_ID as u32,
@@ -839,6 +843,9 @@ pub const WP3: Model = Model {
     // source: map
     view_open: 0x1019_DEB1,
     view_layout: 0x101F_8A01,
+    // source: own (the WP2 pop's shape: count at +0xA0, <= 1 returns -61; called by the world clock's delete after
+    // its "wcd view_stack_pop" log)
+    view_pop: 0x1019_DC29,
     // source: own (table walk: 38 stock ids in 0xF0..0x117) + emu (gdb): the table read through its literals at
     // runtime has 184 records, max id 0x117
     stock_view_id_max: 0x117,

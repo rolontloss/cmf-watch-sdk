@@ -11,7 +11,8 @@ const REFUSE: i32 = -2;
 
 type Proc = extern "C" fn(u32, u32, *mut c_void) -> i32;
 
-const VIEW_POP: u32 = 0x1018_97FD;
+/// the stock view-stack pop (docs/recon.md "Watch 3 Pro: a row per app")
+const VIEW_POP: u32 = wp2_core::model::WP2.view_pop;
 /// lv_timer_t repeat_count (docs/recon-lvgl.md)
 const REPEAT_COUNT: usize = 0x10;
 
