@@ -210,7 +210,8 @@ uv run --locked wp2apps install target/<name>.wp2app --address <UUID>
 - `install`, `list` and `remove` do a full bind, and the stock then shows a "Paired" popup. Close it with the
   button. If an app was running, closing that popup ends it (section 4).
 - Open an app: stock app list (list style, not waterfall) → "Custom Apps", the first row → tap the app's row (the
-  crown scrolls the list). The row shows the name and `vN`; a name of only
+  crown scrolls the list). On the Watch 3 Pro (stub 18) every app also has its own row at the top of the stock list,
+  above "Apps": a tap starts it and its end comes back to the list. The row shows the name and `vN`; a name of only
   lowercase letters, digits, `-` and `_` shows as a title (`word-guess` as "Word Guess"), the package name stays. A version over 99
   (every store app: 0.1.0 is 1000) isn't shown, the name takes its place. Rows come in the order the phone set, then the other
   apps in slot order (`docs/app-order.md`). 16 slots from stub 8, 8 before it (`docs/abi-1.4.md`, "16 app

@@ -36,7 +36,9 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      drops their widgets and pages (card.rs cards_read); stub header version 7
 // 17 = Cinder's interactive back swipe: a right drag from the left edge moves the stock view with the finger
 //      (swipe.rs); stub header version 8
-pub const STUB_VERSION: u32 = 17;
+// 18 = Watch 3 Pro: a row per installed app first in the stock app list (firmwares/fmc/wp3-stub applist.rs); the
+//      Watch Pro 2 stub is unchanged
+pub const STUB_VERSION: u32 = 18;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
