@@ -17,6 +17,7 @@ pub mod memory;
 pub mod layout;
 pub mod lvcmd;
 pub mod model;
+pub mod order;
 #[cfg(target_os = "none")]
 pub mod load;
 pub mod pkg;
