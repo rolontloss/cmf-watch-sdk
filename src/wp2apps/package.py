@@ -281,4 +281,4 @@ def set_order(data: bytes, names: Sequence[str]) -> bytes:
         table += encoded.ljust(24, b"\0")
     image = pkg.image[:at] + table.ljust(24 * ORDER_MAX, b"\0") + pkg.image[end:]
     return pack(image, name=pkg.name, version=pkg.version, entry=pkg.entry, kind=pkg.kind, relocs=pkg.relocs,
-                abi_minor=pkg.abi_minor)
+                abi_minor=pkg.abi_minor, model=pkg.model)
