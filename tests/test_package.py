@@ -53,6 +53,9 @@ class PackageTest(unittest.TestCase):
         self.assertFalse(any(table[48:]))
         self.assertEqual(out.image[:16] + out.image[-8:], image[:16] + image[-8:])
         self.assertEqual(package.parse(package.set_order(loader, [])).image, image)
+        self.assertEqual(out.model, "wp2")
+        wp3 = package.pack(image, name="loader", version=3, kind=package.KIND_LOADER, model="wp3")
+        self.assertEqual(package.parse(package.set_order(wp3, ["hello"])).model, "wp3", "the model byte stays")
         with self.assertRaises(ValueError):
             package.set_order(loader, ["x"] * 17)
         with self.assertRaises(ValueError):
