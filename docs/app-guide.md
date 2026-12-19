@@ -317,8 +317,11 @@ the music tile (`Class::Music` creation
 fails), audio, mic, FILE and memory arenas (the full table: `docs/abi-1.4.md`, "Watch models"). Check for `-95` and
 leave the feature off the screen; an app with nothing to show without a model's calls declares its models instead:
 `app_features!(flags, cmf_wp2_app::MODEL_WP2)`, and `wp2apps install` and the loader refuse it on the other watch.
-`motor` uses the WP3 haptic driver. GPS (`gps`, `gps_fix`) works, tested in the emulator and on a real watch; the status bar with the GPS bars is not drawn on this model yet. Read-only storage inspection v1 uses the model-specific directory record size and mount checks. The app has no widget card or page entry on this model yet (the
-long-press sheet offers only Delete), and `time()` comes from the UTC clock plus the watch's zone, so
+`motor` uses the WP3 haptic driver. GPS (`gps`, `gps_fix`) works, tested in the emulator and on a real watch; the status bar with the GPS bars is not drawn on this model yet. Read-only storage inspection v1 uses the model-specific directory record size and mount checks. From stub 23 the app has a widget card and a page here
+as on the Watch Pro 2: long-press its row in the stock app list or the Apps menu for "Add widget" / "Add page"
+(an older stub's sheet offers only Delete); the card is 374x180, drawn from the same `.wgt` record. Its fonts have no
+degree sign at all, neither `°` nor `º`, so the stub draws a ring for each one in both the text and the columns card:
+write either there. A record the app writes while its card is on screen shows within a second. `time()` comes from the UTC clock plus the watch's zone, so
 `utc_offset_min` is a real offset; `millis` is 0. The LVGL font API resolves the WP3 32M system font on `/NAND:B`; other enumerated UI fonts remain on `/NAND:A`. This is the app-facing command used by `stock::font` and `Batch::font`. The loader's Apps menu already selects its WP3 font through a separate path; stock firmware UI and canvas-only drawing also use separate rendering paths. Font IDs and the app ABI are unchanged. Storage inspection is requested separately and is not required to launch an app.
 
 ### What is slow
@@ -521,7 +524,9 @@ and a white value, on the stock card grey in the system font. The app only store
   widget takes a row, two small ones (class 1 + class 0) share one; a third row is not shown.
 - From the host it is widget `0x40` with param `slot + 1` (`wp2apps list` shows the slot):
   `wp2apps cards set widgets:0x40/1,0x40/2 widgets:0x40/3 --hci-port P` (replaces the whole list). Param `0` is the
-  "Apps" tile that opens the menu.
+  "Apps" tile that opens the menu. On a Watch 3 Pro (stub 23) the widget is `0x18`, its params are 16-bit and the stock
+  list also holds `mapped:N` cards (type 3, a view through a stock table); `wp2apps cards` asks the stub which watch it
+  is, or takes `--model wp3`. Keep the `mapped:` cards when you set the list, or the stock cards are gone.
 - A tap on the tile starts the app through the loader, as a tap on its menu row does; leaving the app goes to the menu.
 - Examples: `hello` (colour), `vibration-lab` (the last preset), `hr-probe` (the last reading), `herdr-agents`
   (agent counts); `tests/test_app_widgets_e2e.py`.
@@ -541,13 +546,15 @@ weather-by-hour widget: one to four columns, each a caption, one of the app's ow
 | `widget_v2(rec: &[u8]) -> i32` | the raw v2 record (`docs/widget-push.md`), same codes |
 
 - `Column { caption, icon: Option<u8>, value }`: caption and value up to 9 bytes each, cut at a char boundary. Write
-  `°` as usual: the stock fonts have only `º` (U+00BA), and the stub draws `°` as that, as the stock widget does.
+  `°` as usual: the stock fonts have only `º` (U+00BA), and the stub draws `°` as that, as the stock widget does (on
+  the Watch 3 Pro, a ring).
 - Icons: 40×40 SVGs in `widget-icons/` next to `Cargo.toml` (`00-sun.svg`, `01-cloud.svg`, …); the index is the
   position in file name order. `scripts/build-app` renders them into the package's widget icon trailer
   (`docs/app-icons.md`). An index (0..15) the package does not have leaves that column without an icon; the card
   still shows caption and value, so keep them readable alone.
-- On `-22`, fall back to `widget(title, value)`. **Write `º` (U+00BA) there, not `°`:** the text card is drawn as
-  is, on every stub, and its font has no `°` (an emulator frame on stub 8 showed `21°` as `21`):
+- On `-22`, fall back to `widget(title, value)`. **Write `º` (U+00BA) there, not `°`:** on the Watch Pro 2 the text
+  card is drawn as is, on every stub, and its font has no `°` (an emulator frame on stub 8 showed `21°` as `21`); the
+  Watch 3 Pro draws a ring for either:
 
 ```rust
 let rc = api.widget_columns(&[
@@ -571,7 +578,9 @@ An app can also be a whole page of its own next to the watch face, a swipe away 
 - Declare it: `cmf_wp2_app::app_features!(cmf_wp2_app::WIDGET | cmf_wp2_app::PAGE);` (any mix of the two). Then a long
   press on its row in Apps → "Add page" puts it first left of the face ("Remove page" takes it away). One app at a
   time: adding another app's page replaces it (the loader runs one app).
-- The page is the stub view `0xF8 + slot`; from the host `wp2apps cards set view:0xF9 …` for slot 1.
+- The page is the stub view `0xF8 + slot`; from the host `wp2apps cards set view:0xF9 …` for slot 1. On a Watch 3 Pro
+  it is `0x151 + slot`, and the pager shows the card list from its last entry: the page is the last entry there, and
+  a new app widget card goes before it, so from the face it is the page, the app widgets, then the stock cards.
 - The app starts when the face (and with it the page) is laid out and stays running behind it. A swipe away gives
   `PAUSE`, back `RESUME` (as a stock popup does): draw nothing and run no motor in between.
 - `api.on_page() -> bool` tells the two apart, e.g. a compact screen on the page. On the page the crown press and the

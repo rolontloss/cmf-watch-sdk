@@ -383,16 +383,25 @@ def cmd_cards(args):
 
     if args.action == "set":  # a bad spec fails here, before the watch is touched
         new = cards.Cards(args.wrap, tuple(cards.parse_card(c) for c in args.card))
-        cards.encode_set(new)
+        cards.encode_set(new, cards.WP3 if args.model == "wp3" else cards.WP2)
 
     async def run(s):
         nonlocal new
+        # the param's width is the model's: from --model, else the stub's INFO (a Watch Pro 2 without a stub when none
+        # answers: stock firmware stays silent)
+        if args.model:
+            wire = cards.WP3 if args.model == "wp3" else cards.WP2
+        else:
+            try:
+                wire = cards.WIRES.get((await asyncio.wait_for(install.stub(s), 10)).model, cards.WP2)
+            except (TimeoutError, ValueError):
+                wire = cards.WP2
         if args.action == "get":
-            return await cards.get(s)
+            return await cards.get(s, wire)
         if args.action != "set":
-            new = cards.with_apps(await cards.get(s))
-        await cards.put(s, new)
-        return await cards.get(s)
+            new = cards.with_apps(await cards.get(s, wire), wire)
+        await cards.put(s, new, wire)
+        return await cards.get(s, wire)
 
     print(json.dumps(cards.to_json(asyncio.run(with_watch(args, run)))))
 
@@ -532,11 +541,13 @@ def parser():
     actions = cards_cmd.add_subparsers(dest="action", required=True)
     for name, help_ in (("get", "Print the card list"),
                         ("set", "Replace the list: view:ID (a stock view) or widgets:ID[/PARAM],... (up to 4)"),
-                        ("add-apps", "Append a card with the stub's Apps widget (id 0x40) unless one has it")):
+                        ("add-apps", "Append a card with the stub's Apps widget (0x40, 0x18 on a Watch 3 Pro) unless one has it")):
         sub = actions.add_parser(name, help=help_)
         if name == "set":
             sub.add_argument("card", nargs="*", help="up to 8 cards, in page order")
             sub.add_argument("--wrap", action="store_true", help="the pages wrap around")
+        sub.add_argument("--model", choices=("wp2", "wp3"),
+                         help="the card encoding (widget params are u16 on a Watch 3 Pro); default: the stub's model")
         where = sub.add_mutually_exclusive_group(required=True)
         where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
         where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")

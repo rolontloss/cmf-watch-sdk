@@ -6,7 +6,8 @@
 // - a loader package must carry this model in header byte 0x38 (wp2-core port.rs; END answers Invalid otherwise);
 // - INFO, StubVersion, BEGIN, DATA, END (full package check), DELETE, PING, and the app channel as on WP2: MSG into
 //   the running app's inbox, the app's messages out as EVENT frames after a host frame, or at once to a K host
-//   (`wp3_kick`). PUSH answers NoApp and there are no widget cards to forget: milestone M3.
+//   (`wp3_kick`), PUSH into an app's widget record or start blob (stub 23, docs/widget-push.md), and an app's widget
+//   and page leave the cards when it is deleted.
 // Kept apart from the WP2 stub so that one stays byte-identical; the shared parts are wp2-core's proto, pkg, aes and
 // widget code. Every stock address comes from model::WP3.
 use crate::fs::{self, File};
@@ -21,7 +22,8 @@ use wp2_core::layout::{
 use wp2_core::model::WP3 as M;
 use wp2_core::pkg::{check_slot, crc32, file_size, parse_header, HEADER_SIZE, KIND_APP};
 use wp2_core::port::loader_model_ok;
-use wp2_core::proto::{parse, Request, Status, ANY_SLOT, DATA, EVENT, MAX_DATA};
+use wp2_core::cards;
+use wp2_core::proto::{parse, push_wait, Request, Status, ANY_SLOT, DATA, EVENT, MAX_DATA, PUSH_WIDGET};
 use wp2_core::widget::{trailer_head, trailer_len, TRAILER_HEAD};
 
 /// the model byte of the StubVersion reply: 1 = Watch Pro 2 (whose stub sends none), 2 = Watch 3 Pro
@@ -227,6 +229,13 @@ fn busy(ram: &StubRam, slot: u8) -> bool {
     if slot == LOADER_SLOT { ram.loader_active != 0 } else { slot == ram.running_slot }
 }
 
+// Stub 23, as the WP2 stub's (stub 6): the loader is held only by an app page that is not in view (behind the face).
+// Its code and the app's run from RES heap copies, so an install may replace them; `end` marks the page for a reload
+// on its next FOCUS (menu.rs). The menu view or a page in view stays BUSY: that is an app in the foreground.
+fn behind_face(ram: &StubRam) -> bool {
+    ram.loader_active != 0 && cards::page_slot(&cards::WP3, u32::from(ram.loader_view)).is_some() && ram.loader_focus == 0
+}
+
 fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY]) -> usize {
     use wp2_core::proto::{DELETE, INFO};
     if c2 == INFO || c2 == DELETE {
@@ -254,11 +263,13 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
         }
         Ok(Request::End) => status(out, end(ram)),
         Ok(Request::Delete(slot)) => {
-            let s = if busy(ram, slot) {
+            // a page's app behind the face goes with its page, as "Remove page" + Delete on the watch
+            let s = if busy(ram, slot) && (slot == LOADER_SLOT || !behind_face(ram)) {
                 Status::Busy
             } else if fs::unlink(&slot_path(slot, false)) < 0 {
                 Status::Io
             } else {
+                cards::edit(&M, |f, c| cards::forget(f, c, slot));
                 drop_data(slot);
                 Status::Ok
             };
@@ -269,9 +280,63 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             out[..3].copy_from_slice(&[Status::Ok as u8, ram.running_slot, ram.app_flags]);
             3
         }
-        // no widget cards on this model yet
-        Ok(Request::Push { .. }) => status(out, Status::NoApp),
+        Ok(Request::Push { slot, kind, data }) => push(ram, slot, kind, data, out),
     }
+}
+
+// The phone's widget record or start blob for an app, without the app running (docs/widget-push.md); one write per
+// slot and kind per PUSH_EVERY_MS, the same bytes again cost nothing.
+fn push(ram: &mut StubRam, slot: u8, kind: u8, data: &[u8], out: &mut [u8; MAX_REPLY]) -> usize {
+    let mut file: File = [0; M.fs_file as usize];
+    if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
+        return status(out, Status::NoApp);
+    }
+    fs::close(&mut file);
+    let path = if kind == PUSH_WIDGET { widget_path(slot) } else { blob_path(slot) };
+    let mut old = [0u8; MSG_MAX + 1];
+    let mut n = 0;
+    if fs::open(&mut file, &path, fs::READ) >= 0 {
+        n = fs::read(&mut file, &mut old).clamp(0, old.len() as i32) as usize;
+        fs::close(&mut file);
+    }
+    if &old[..n] == data {
+        return status(out, Status::Ok); // a missing file is the empty record
+    }
+    let tick: extern "C" fn() -> u64 = unsafe { transmute(M.sys_clock_tick_get as usize) };
+    let now = tick() as u32;
+    let at = ram.push_clock(slot, kind);
+    let wait = push_wait(*at, now);
+    if wait > 0 {
+        out[0] = Status::Later as u8;
+        out[1..5].copy_from_slice(&wait.to_le_bytes());
+        return 5;
+    }
+    *at = now | 1; // a failed write counts too: a broken NAND is not retried every frame
+    let written = write_record(&path, data);
+    if kind == PUSH_WIDGET {
+        // written or gone: the card on screen draws it (card.rs `update`)
+        ram.widget_generation = ram.widget_generation.wrapping_add(1);
+    }
+    status(out, written)
+}
+
+/// `path` holds `data` afterwards, or is gone (empty `data`, or a failed write)
+fn write_record(path: &[u8], data: &[u8]) -> Status {
+    let mut file: File = [0; M.fs_file as usize];
+    fs::unlink(path);
+    if data.is_empty() {
+        return Status::Ok;
+    }
+    if fs::open(&mut file, path, fs::WRITE | fs::CREATE) < 0 {
+        return Status::Io;
+    }
+    // synced: a closed record was not on the NAND after a hard reset (port.rs `sync`)
+    let ok = fs::write(&mut file, data) == data.len() as i32 && fs::sync(&mut file) == 0;
+    if fs::close(&mut file) < 0 || !ok {
+        fs::unlink(path);
+        return Status::Io;
+    }
+    Status::Ok
 }
 
 fn drop_data(slot: u8) {
@@ -301,10 +366,8 @@ fn abort(ram: &mut StubRam) {
 }
 
 fn begin(ram: &mut StubRam, slot: u8, size: u32, crc: u32) -> Status {
-    // the loader while its view is open, or the running app's package. The WP2 stub takes such an install only for a
-    // page behind the face (its `behind_face`); this model has no pages, so the loaded loader is always in the
-    // foreground or under a view on top of it, and a reload at its next FOCUS would end a running app
-    if busy(ram, slot) {
+    // the loader while its view is open, or the running app's package, unless only a page behind the face holds them
+    if busy(ram, slot) && !behind_face(ram) {
         return Status::Busy;
     }
     let limit = if slot == LOADER_SLOT { LOADER_SIZE } else { APP_SIZE };

@@ -52,9 +52,14 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      Watch Pro 2 stub is unchanged
 // 22 = the slot count is the model's (`Model::app_slots`): 24 on the Watch 3 Pro (16..23 in files G..K, N..P), still
 //      16 on the Watch Pro 2
-pub const STUB_VERSION: u32 = 22;
+// 23 = Watch 3 Pro widget cards and app pages: the app widget (wgt_reg 0x18 in a relocated table), page views
+//      0x151 + slot, PUSH for all 24 slots, long press in the stock app list opens the loader's sheet; the Watch Pro 2
+//      stub is unchanged
+pub const STUB_VERSION: u32 = 23;
 // this build's stub takes the model's slot count
 const _: () = assert!(STUB_VERSION >= STUB_MODEL_SLOTS);
+/// the Watch 3 Pro's first stub with widget cards and app pages (the loader's sheet offers them from this one on)
+pub const STUB_WP3_CARDS: u32 = 23;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
@@ -201,8 +206,8 @@ pub struct StubRam {
     // bytes unset, so the loader trusts stub_version only behind the magic (as kick_magic)
     pub version_magic: u32,
     pub stub_version: u32,
-    // stub 8, PUSH: millis() | 1 of the last write per slot, [widget, blob]; 0 = none since boot. PUSH is the Watch
-    // Pro 2's only (16 slots); the Watch 3 Pro stub answers NoApp, so its extra slots need no entries here
+    // stub 8, PUSH: millis() | 1 of the last write per slot, [widget, blob]; 0 = none since boot. Slots 0..15 here,
+    // the Watch 3 Pro's 16..23 in `push_more` (StubRam::push_clock)
     pub push_at: [[u32; 2]; SLOTS_STUB8 as usize],
     // stub 13: late-resumes since boot (the screen woke up, with AOD or without), counted on the UI thread by the
     // stub's hook on `bl 0x100C286C` (wfproc.rs wp2_wake); a type 5 face widget plays its first clip again on a change
@@ -233,6 +238,11 @@ pub struct StubRam {
     // figOS: 1 while the screen sleeps into the always-on display figOS draws (the figOS stub's AOD hook sets it,
     // the late-resume hook wfproc.rs wp2_wake clears it)
     pub aod: u8,
+    // stub 23: PUSH's clocks of slots 16..23 (Watch 3 Pro), as `push_at`
+    pub push_more: [[u32; 2]; 8],
+    // stub 23: bumped after every write of a `.wgt` record (the stub's PUSH, the loader's save_widget). The Watch 3
+    // Pro keeps a card view alive across swipes to the face and back, so its card redraws on a change (update, 1 s)
+    pub widget_generation: u32,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
@@ -241,6 +251,15 @@ impl StubRam {
     // the stub's release as the loader sees it; 0 for any stub before the field (7 and older, all with 8 slots)
     pub fn version(&self) -> u32 {
         if self.version_magic == VERSION_MAGIC { self.stub_version } else { 0 }
+    }
+
+    // PUSH's clock of `slot` (< 24) and `kind` (0 widget, 1 blob)
+    pub fn push_clock(&mut self, slot: u8, kind: u8) -> &mut u32 {
+        let (slot, kind) = (usize::from(slot), usize::from(kind & 1));
+        match slot.checked_sub(self.push_at.len()) {
+            None => &mut self.push_at[slot][kind],
+            Some(more) => &mut self.push_more[more % 8][kind],
+        }
     }
 
     // app slots the running stub installs and loads on `model`

@@ -23,6 +23,10 @@ pub fn close(file: &mut File) -> i32 {
     port::close(&M, file)
 }
 
+pub fn sync(file: &mut File) -> i32 {
+    port::sync(&M, file)
+}
+
 pub fn unlink(path: &[u8]) -> i32 {
     port::unlink(&M, path)
 }

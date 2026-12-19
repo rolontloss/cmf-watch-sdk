@@ -1,6 +1,6 @@
-/* the end of the stock jx402_08 1.0.1.77 app.bin (0x2BD280 bytes) */
+/* the end of the stock jx402_08 1.0.1.77 app.bin (0x2BD280 bytes); LENGTH = firmware.py WP3_STUB_MAX */
 ENTRY(wp3_wf_boot)
-MEMORY { FLASH (rx) : ORIGIN = 0x102BD280, LENGTH = 0x5000 }
+MEMORY { FLASH (rx) : ORIGIN = 0x102BD280, LENGTH = 0x10000 }
 
 SECTIONS
 {

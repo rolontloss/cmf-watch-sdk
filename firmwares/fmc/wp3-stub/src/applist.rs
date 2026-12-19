@@ -1,7 +1,7 @@
 // The stock app list of the Watch 3 Pro (jx402_08 1.0.1.77). List style: a row per installed app first (its package
 // icon and its name as a title, in the phone's order, docs/app-order.md), then the "Apps" row, then the stock rows; a
 // tap on an app row starts the app through the loader and its end comes back to the list (LAUNCH_BACK, as on the
-// Watch Pro 2, docs/firmwares.md "Stock app list"). Grid style: the "Apps" icon only. A tap on "Apps" opens the stub's
+// Watch Pro 2, docs/firmwares.md "Stock app list"); a long press opens the app's sheet there (stub 23). Grid style: the "Apps" icon only. A tap on "Apps" opens the stub's
 // view (`model::WP3.menu_view`, menu.rs).
 //
 // Adapted from jimhooker's cmf-watch3-port-notes `patches/wp3-applist.patch` (MIT, Copyright (c) 2026 jimhooker),
@@ -20,7 +20,7 @@
 use core::mem::transmute;
 use core::ptr::null_mut;
 use crate::SLOTS;
-use wp2_core::layout::{slot_path, LAUNCH_BACK, LOADER_SLOT};
+use wp2_core::layout::{slot_path, LAUNCH_BACK, LAUNCH_SHEET, LOADER_SLOT};
 use wp2_core::model::WP3 as M;
 use wp2_core::order::{self, Order, Scan};
 use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC, ICON_SIDE};
@@ -58,6 +58,7 @@ const USER_DATA: usize = M.lv_obj_user_data as usize;
 const _: () = assert!(LIST_ICON == ICON_SIDE as usize, "package icons are list size");
 
 const SHORT_CLICKED: u32 = 4;
+const LONG_PRESSED: u32 = 5;
 const SCROLL: u32 = 11;
 const DELETE: u32 = 33;
 const HIDDEN: u32 = 1;
@@ -77,7 +78,7 @@ const GLYPH: u16 = 0xF79E;
 type Obj = *mut u8;
 
 #[repr(C)]
-struct ImgDsc {
+pub(crate) struct ImgDsc {
     header: u32,
     size: u32,
     data: *const u8,
@@ -225,7 +226,12 @@ unsafe fn rows(view: *mut u8) {
     }
     for k in 0..apps.n {
         if let Some((block, dsc, text)) = app_icon(apps.slots[k]) {
-            new_row(cont, data, block, dsc, text, open_app, (u32::from(apps.slots[k]) + 1) as usize as *mut u8, apps.keys[k]);
+            let user = (u32::from(apps.slots[k]) + 1) as usize as *mut u8;
+            if let Some(row) = new_row(cont, data, block, dsc, text, open_app, user, apps.keys[k]) {
+                // stub 23: a long press opens the app's sheet in the loader (SHORT_CLICKED does not follow it)
+                stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(row, open_sheet,
+                                                                                                    LONG_PRESSED, user);
+            }
         }
     }
     if let Some((block, dsc)) = icon_block(LIST_ICON) {
@@ -327,6 +333,13 @@ extern "C" fn open_app(e: *mut u8) {
     stock!(M.view_open, fn(u32, u32) -> i32)(M.menu_view, 0);
 }
 
+// a long press: the loader shows only the app's sheet (widget, page, delete) and pops back here after the answer
+extern "C" fn open_sheet(e: *mut u8) {
+    let want = stock!(M.lv_event_get_user_data, fn(*mut u8) -> *mut u8)(e) as usize as u8;
+    crate::ble::ram().launch = want | LAUNCH_BACK | LAUNCH_SHEET;
+    stock!(M.view_open, fn(u32, u32) -> i32)(M.menu_view, 0);
+}
+
 /// The view data and the grid's container when the stock layout has run and our icon is not there yet, with the number
 /// of stock entries shown.
 unsafe fn grid_state(view: *mut u8) -> Option<(*mut u8, Obj, u32)> {
@@ -375,7 +388,7 @@ unsafe fn add_icon(view: *mut u8) {
 }
 
 /// The Apps icon in a RES block (`image_block`).
-fn icon_block(size: usize) -> Option<(*mut u8, *const ImgDsc)> {
+pub(crate) fn icon_block(size: usize) -> Option<(*mut u8, *const ImgDsc)> {
     image_block(size, 0, |px| {
         draw_icon(px, size);
         true
@@ -385,7 +398,7 @@ fn icon_block(size: usize) -> Option<(*mut u8, *const ImgDsc)> {
 
 /// A `size`² CF 5 image in a RES block: [64 B header][pixels][ImgDsc][`extra` bytes, for data that lives as long as
 /// the image]; `fill` writes the pixels, false frees the block. Freed with `free(block)`.
-fn image_block(size: usize, extra: usize, fill: impl FnOnce(&mut [u8]) -> bool) -> Option<(*mut u8, *const ImgDsc, *mut u8)> {
+pub(crate) fn image_block(size: usize, extra: usize, fill: impl FnOnce(&mut [u8]) -> bool) -> Option<(*mut u8, *const ImgDsc, *mut u8)> {
     let pixels_len = size * size * 3;
     let total = HEAD + pixels_len + size_of::<ImgDsc>() + extra;
     let block = crate::alloc(total as u32);
