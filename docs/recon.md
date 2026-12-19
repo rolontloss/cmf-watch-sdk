@@ -1444,3 +1444,6 @@ this loader: `WfmPara` at `0x3801AE50` (JX402 1.0.0.73) and `0x38026CAC` (Watch 
 for the color index; the emulator runs of 2026-12-18 read count, active entry and color there on both models. The
 setting file goes through the stock fs calls the loader already uses (`plat::fs`). Nothing else in the stock image
 is touched.
+
+The custom color (loader with setting version 2) adds no address either: it lives in the same setting file, read with the
+stock fs `read` the loader already uses.

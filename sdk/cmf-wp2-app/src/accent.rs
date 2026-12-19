@@ -134,10 +134,17 @@ impl<'a> Accent<'a> {
         Setting::parse(&self.call(OP_GET, 0).map_err(older)?)
     }
 
-    /// Saves the user's choice on the watch: [`FOLLOW_FACE`] or 1..=[`COLORS`]`.len()`. Answers the new state.
-    /// `-22` for an index outside the palette, `-5` when NAND refused the write.
+    /// Saves the user's choice on the watch: [`FOLLOW_FACE`], 1..=[`COLORS`]`.len()` or [`CUSTOM`] (back to the
+    /// saved custom color). Answers the new state. `-22` for an index outside the palette, `-2` for [`CUSTOM`] with
+    /// no custom color saved, `-5` when NAND refused the write.
     pub fn set(&self, choice: u8) -> Result<Setting, i32> {
         Setting::parse(&self.call(OP_SET, choice.into()).map_err(older)?)
+    }
+
+    /// Saves the user's own color (RGB565, see [`rgb565`]) and chooses it. Answers the new state. `UNSUPPORTED` on a
+    /// loader whose setting has the palette only (the first one, 2026-12-18): fall back to [`Accent::set`].
+    pub fn set_rgb(&self, rgb: u16) -> Result<Setting, i32> {
+        Setting::parse(&self.call(OP_CUSTOM, rgb).map_err(older)?)
     }
 
     /// Color `index` (1-based) of the loader's palette: name and RGB565, from the loader itself (so a newer loader's
@@ -157,8 +164,11 @@ fn older(e: i32) -> i32 {
 pub const OP_GET: u8 = 1;
 pub const OP_SET: u8 = 2;
 pub const OP_COLOR: u8 = 3;
+pub const OP_CUSTOM: u8 = 4;
 /// The choice that follows the watch face (the default).
 pub const FOLLOW_FACE: u8 = 0;
+/// The choice that draws the user's own color ([`Accent::set_rgb`]).
+pub const CUSTOM: u8 = 0x80;
 /// The stock accent ([`crate::stock::ACCENT`]), what [`accent_or_stock`] answers without the setting.
 pub const STOCK: u16 = 0xFA23;
 
@@ -190,7 +200,7 @@ pub enum Source {
 /// The effective accent (ops 1 and 2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Setting {
-    /// [`FOLLOW_FACE`] or the 1-based index into the palette.
+    /// [`FOLLOW_FACE`], the 1-based index into the palette, or [`CUSTOM`].
     pub choice: u8,
     pub source: Source,
     /// RGB565 to draw.
@@ -202,10 +212,13 @@ pub struct Setting {
     /// The face's color index, and its RGB565 (0 when unknown): what Follow face shows.
     pub face_color: u8,
     pub face_rgb: u16,
+    /// The user's own color, when one is saved (it stays while another choice is active). Always `None` on the
+    /// first loader with the setting.
+    pub custom: Option<u16>,
 }
 
 impl Setting {
-    // magic u32, choice, source, rgb u16, count, model, face rgb u16, face color
+    // magic u32, choice, source, rgb u16, count, model, face rgb u16, face color, custom flag, custom rgb u16
     fn parse(b: &[u8; RESPONSE]) -> Result<Setting, i32> {
         if b[..4] != [0x8D, 0xB5, 0xAF, 0x3D] {
             return Err(UNSUPPORTED);
@@ -223,13 +236,42 @@ impl Setting {
             model: b[9],
             face_rgb: u16::from_le_bytes([b[10], b[11]]),
             face_color: b[12],
+            custom: (b[13] == 1).then(|| u16::from_le_bytes([b[14], b[15]])),
         })
     }
 
-    /// The color's name in [`COLORS`], `None` when following the face.
+    /// The color's name in [`COLORS`], `None` when following the face or on [`CUSTOM`].
     pub fn name(&self) -> Option<&'static str> {
         COLORS.get(usize::from(self.choice).checked_sub(1)?).map(|c| c.0)
     }
+}
+
+/// RGB565 of a 24-bit color (`0xRRGGBB`): the top 5, 6 and 5 bits, as the palette's values were made.
+pub const fn rgb565(rgb: u32) -> u16 {
+    ((rgb >> 8 & 0xF800) | (rgb >> 5 & 0x07E0) | (rgb >> 3 & 0x001F)) as u16
+}
+
+/// A hex color as a phone or a person writes it: `#22CFE0`, `22cfe0`, `#2CE` (three digits double up). `None` for
+/// anything else.
+pub fn parse_hex(text: &str) -> Option<u32> {
+    let t = text.trim();
+    let t = t.strip_prefix('#').unwrap_or(t);
+    let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+    if !t.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(t, 16).ok()?;
+    match t.len() {
+        6 => Some(v),
+        3 => Some((v >> 8 & 0xF) * 0x110000 | (v >> 4 & 0xF) * 0x1100 | (v & 0xF) * 0x11),
+        _ => None,
+    }
+}
+
+/// `0xRRGGBB` of an RGB565 color (each channel scaled back to 0..=255), for showing it as hex.
+pub const fn rgb888(c: u16) -> u32 {
+    let (r, g, b) = ((c >> 11) as u32, (c >> 5 & 63) as u32, (c & 31) as u32);
+    ((r * 255 + 15) / 31) << 16 | ((g * 255 + 31) / 63) << 8 | (b * 255 + 15) / 31
 }
 
 /// The accent to draw, as an LVGL color (`i32`, RGB565): the user's setting, else the face's color when known, else
@@ -331,6 +373,36 @@ mod tests {
         // the Watch Pro 2 face's Blue (#424DF9) and Purple take white
         assert_eq!(on_accent(0x427F), crate::stock::WHITE);
         assert_eq!(on_accent(0x5A1D), crate::stock::WHITE);
+    }
+
+    #[test]
+    fn hex_colors() {
+        assert_eq!(parse_hex("#22CFE0"), Some(0x22CFE0));
+        assert_eq!(parse_hex(" 22cfe0 "), Some(0x22CFE0));
+        assert_eq!(parse_hex("0x22CFE0"), Some(0x22CFE0));
+        assert_eq!(parse_hex("#2CE"), Some(0x22CCEE));
+        for bad in ["", "#", "#12345", "#1234567", "#GG0000", "+12345", "teal"] {
+            assert_eq!(parse_hex(bad), None, "{bad}");
+        }
+        // the palette's hex values land on its RGB565
+        assert_eq!(rgb565(0x22CFE0), 0x267C);
+        assert_eq!(rgb565(0xFF4419), 0xFA23);
+        assert_eq!(rgb565(0xFFFFFF), 0xFFFF);
+        assert_eq!(rgb565(0), 0);
+        assert_eq!(rgb888(0xFFFF), 0xFFFFFF);
+        for (_, c) in COLORS {
+            assert_eq!(rgb565(rgb888(c)), c);
+        }
+    }
+
+    #[test]
+    fn reads_a_custom_color() {
+        let mut b = [0u8; RESPONSE];
+        b[..16].copy_from_slice(&[0x8D, 0xB5, 0xAF, 0x3D, CUSTOM, 1, 0x10, 0x80, 8, 0, 0, 0, 0, 1, 0x10, 0x80]);
+        let s = Setting::parse(&b).unwrap();
+        assert_eq!((s.choice, s.rgb, s.custom, s.name()), (CUSTOM, 0x8010, Some(0x8010), None));
+        b[13] = 0;
+        assert_eq!(Setting::parse(&b).unwrap().custom, None);
     }
 
     #[test]
