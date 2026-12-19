@@ -218,7 +218,8 @@ pub mod lv {
     const BLACK: u32 = 0x0000;
     const WHITE: u32 = 0xFFFF;
     const GREY: u32 = 0x8C92; // #8E9196
-    // stock accent: the emulator shows it as (160, 43, 15), i.e. RGB565 31/17/3
+    // stock accent (wp2_core::accent::STOCK): the emulator shows it as (160, 43, 15), i.e. RGB565 31/17/3; now the
+    // destructive button's color, the title draws the user's accent
     const RED: u32 = 0xFA23;
     // stock Settings row: the emulator frame reads (26, 28, 31), white reads 160, so RGB565 5/11/6
     const ROW_BG: u32 = 0x2966;
@@ -247,6 +248,8 @@ pub mod lv {
         dsc: [ImgDsc; ROWS],
         // "Delete?" over the list after a long press, on the screen; NULL when closed
         confirm: Obj,
+        // the "Apps" title: recolored with the user's accent each time the list shows (an app may have changed it)
+        title: Obj,
     }
 
     #[repr(C)]
@@ -271,6 +274,7 @@ pub mod lv {
         thumb_dsc: [NO_DSC; ROWS],
         dsc: [NO_DSC; ROWS],
         confirm: null_mut(),
+        title: null_mut(),
     };
 
     fn ui() -> &'static mut Ui {
@@ -405,7 +409,9 @@ pub mod lv {
         style(cont, LV_STYLE_TEXT_COLOR, WHITE, 0);
         let title = label(cont, 0, TITLE_Y, 466, lh, &text(b"Apps"));
         style(title, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
-        style(title, LV_STYLE_TEXT_COLOR, RED, 0);
+        // the user's accent (docs/accent-color.md, "Setting"); the red Delete button stays red: it means danger
+        style(title, LV_STYLE_TEXT_COLOR, u32::from(crate::accent::effective().rgb), 0);
+        u.title = title;
         let mut rows = 0;
         for (i, e) in entries.iter().flatten().enumerate() {
             let row = panel(cont, COL_X, TOP + PITCH * i as i32, COL_W, ROW_H, ROW_BG);
@@ -513,6 +519,9 @@ pub mod lv {
             return;
         }
         if on {
+            if !u.title.is_null() {
+                style(u.title, LV_STYLE_TEXT_COLOR, u32::from(crate::accent::effective().rgb), 0);
+            }
             stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(u.cont, FLAG_HIDDEN);
             stock!(LV_DISP_ADD_KNOB_OBJ, fn(Obj))(u.cont);
         } else {
@@ -561,6 +570,7 @@ pub mod lv {
         u.dsc = [NO_DSC; ROWS];
         u.cont = null_mut();
         u.bar = null_mut();
+        u.title = null_mut();
         u.names = [null_mut(); ROWS];
         u.font_open = false;
     }

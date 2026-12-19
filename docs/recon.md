@@ -1290,3 +1290,11 @@ is deleted.
 | Loader menu (FMC) | the menu and the app's frame are on one LVGL display: on a tap on a row the app starts, its frame (image, or the LVGL root it makes) stays hidden until `app::READY` (its first `show()` or its first wait for an event: ABI calls are synchronous, so an LVGL app's tree is built by then; at most 400 ms), then it slides in from x = W with radius circle + `clip_corner`, the menu container behind it at `(x − W) / 4` (`fw/wp2-loader/src/swipe.rs` `open`). A touch meanwhile is eaten and puts the frame home at once | high (emulator) |
 | Cinder list → view 240 | the stub's slide waits for `StubRam.open_ready`, which the loader sets once its first screen is up (the app's first frame, or the menu, the sheet or an error); the app's frame is in the view before it moves | high (emulator) |
 | Not checked | a real watch: two live views for the 200 ms (memory, the corner copy per step), the screen going off mid-slide (the slide is timed, so it lands at its end on the next tick; not run), stock views whose presenter fills in later than 48 ms (they slide in with what they had) | — |
+
+## Accent setting (loader of 2026-12-18): no new stock addresses
+
+The user's accent (docs/accent-color.md, "Setting") reads only the face list already recorded above, re-checked for
+this loader: `WfmPara` at `0x3801AE50` (JX402 1.0.0.73) and `0x38026CAC` (Watch 3 Pro 1.0.1.77), active entry `+7`
+for the color index; the emulator runs of 2026-12-18 read count, active entry and color there on both models. The
+setting file goes through the stock fs calls the loader already uses (`plat::fs`). Nothing else in the stock image
+is touched.
