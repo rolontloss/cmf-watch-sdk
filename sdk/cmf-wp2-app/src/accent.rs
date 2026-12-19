@@ -1,5 +1,6 @@
-//! The active watch face and its accent color (ACCENT). See `docs/accent-color.md`.
-//! Calls run synchronously on the app thread. An older loader returns `UNSUPPORTED`.
+//! The active watch face and its accent color, and the user's watch-wide accent (ACCENT). See `docs/accent-color.md`.
+//! Calls run synchronously on the app thread. An older loader returns `UNSUPPORTED`; [`Accent::get`] on a loader
+//! with the face op but before the setting returns `UNSUPPORTED` too, and [`accent_or_stock`] falls back for you.
 use crate::Api;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -127,6 +128,157 @@ impl<'a> Accent<'a> {
     pub fn face(&self) -> Result<Face, i32> {
         Ok(Face::parse(&self.call(0, 0)?))
     }
+
+    /// The accent to draw and where it comes from (loader of 2026-12-18). `Err(UNSUPPORTED)` on an older loader.
+    pub fn get(&self) -> Result<Setting, i32> {
+        Setting::parse(&self.call(OP_GET, 0).map_err(older)?)
+    }
+
+    /// Saves the user's choice on the watch: [`FOLLOW_FACE`] or 1..=[`COLORS`]`.len()`. Answers the new state.
+    /// `-22` for an index outside the palette, `-5` when NAND refused the write.
+    pub fn set(&self, choice: u8) -> Result<Setting, i32> {
+        Setting::parse(&self.call(OP_SET, choice.into()).map_err(older)?)
+    }
+
+    /// Color `index` (1-based) of the loader's palette: name and RGB565, from the loader itself (so a newer loader's
+    /// palette shows without an app update). `None` outside it or on an older loader.
+    pub fn color(&self, index: u8) -> Option<(heapless_name::Name, u16)> {
+        let b = self.call(OP_COLOR, index.into()).ok()?;
+        let len = usize::from(b[6]).min(heapless_name::MAX);
+        Some((heapless_name::Name::new(&b[8..8 + len]), u16::from_le_bytes([b[4], b[5]])))
+    }
+}
+
+// a loader that knows op 0 but not ops 1 to 3 answers -22 to them
+fn older(e: i32) -> i32 {
+    if e == -22 { UNSUPPORTED } else { e }
+}
+
+pub const OP_GET: u8 = 1;
+pub const OP_SET: u8 = 2;
+pub const OP_COLOR: u8 = 3;
+/// The choice that follows the watch face (the default).
+pub const FOLLOW_FACE: u8 = 0;
+/// The stock accent ([`crate::stock::ACCENT`]), what [`accent_or_stock`] answers without the setting.
+pub const STOCK: u16 = 0xFA23;
+
+/// The user's palette, as the loader of 2026-12-18 has it (`wp2_core::accent::COLORS`): name, RGB565. Each reads at
+/// least 6:1 on black. [`Accent::color`] asks the loader instead.
+pub const COLORS: [(&str, u16); 8] = [
+    ("Orange", 0xFA23),
+    ("Red", 0xFA6D),
+    ("Amber", 0xFD80),
+    ("Green", 0x3EB1),
+    ("Teal", 0x267C),
+    ("Blue", 0x6D1F),
+    ("Violet", 0xBC9F),
+    ("Pink", 0xFBFA),
+];
+
+/// Where [`Setting::rgb`] comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// The user picked it (Accent app, or the phone).
+    User,
+    /// The user follows the face, and the face's color is known.
+    Face,
+    /// The user follows the face, whose color nobody has sampled (or none is set): the stock accent.
+    #[default]
+    Stock,
+}
+
+/// The effective accent (ops 1 and 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Setting {
+    /// [`FOLLOW_FACE`] or the 1-based index into the palette.
+    pub choice: u8,
+    pub source: Source,
+    /// RGB565 to draw.
+    pub rgb: u16,
+    /// Colors in the loader's palette.
+    pub count: u8,
+    /// 0 Watch Pro 2, 1 Watch 3 Pro.
+    pub model: u8,
+    /// The face's color index, and its RGB565 (0 when unknown): what Follow face shows.
+    pub face_color: u8,
+    pub face_rgb: u16,
+}
+
+impl Setting {
+    // magic u32, choice, source, rgb u16, count, model, face rgb u16, face color
+    fn parse(b: &[u8; RESPONSE]) -> Result<Setting, i32> {
+        if b[..4] != [0x8D, 0xB5, 0xAF, 0x3D] {
+            return Err(UNSUPPORTED);
+        }
+        let source = match b[5] {
+            1 => Source::User,
+            2 => Source::Face,
+            _ => Source::Stock,
+        };
+        Ok(Setting {
+            choice: b[4],
+            source,
+            rgb: u16::from_le_bytes([b[6], b[7]]),
+            count: b[8],
+            model: b[9],
+            face_rgb: u16::from_le_bytes([b[10], b[11]]),
+            face_color: b[12],
+        })
+    }
+
+    /// The color's name in [`COLORS`], `None` when following the face.
+    pub fn name(&self) -> Option<&'static str> {
+        COLORS.get(usize::from(self.choice).checked_sub(1)?).map(|c| c.0)
+    }
+}
+
+/// The accent to draw, as an LVGL color (`i32`, RGB565): the user's setting, else the face's color when known, else
+/// [`crate::stock::ACCENT`]. Works on every loader: an older one, or an error, gives the stock accent. Call it once
+/// per screen or on `RESUME`.
+pub fn accent_or_stock(api: &Api) -> i32 {
+    Accent::open(api).and_then(|a| a.get()).map_or(crate::stock::ACCENT, |s| i32::from(s.rgb))
+}
+
+/// Text color on an accent fill: black or white, whichever contrasts more with it (WCAG relative luminance). Every
+/// color of [`COLORS`] takes black.
+pub fn on_accent(rgb: u16) -> i32 {
+    // sRGB to linear for a 6-bit channel, times 65535 (a 5-bit channel v reads as (v << 1) | (v >> 4))
+    const LIN: [u32; 64] = [
+        0, 81, 161, 244, 345, 466, 609, 776,
+        965, 1180, 1420, 1687, 1980, 2301, 2651, 3030,
+        3439, 3879, 4349, 4851, 5386, 5953, 6554, 7189,
+        7858, 8562, 9302, 10078, 10890, 11739, 12626, 13551,
+        14513, 15515, 16556, 17636, 18757, 19918, 21120, 22363,
+        23648, 24974, 26344, 27756, 29211, 30710, 32253, 33840,
+        35471, 37148, 38870, 40638, 42452, 44312, 46219, 48173,
+        50174, 52223, 54320, 56465, 58659, 60901, 63193, 65535,
+    ];
+    let five = |v: u16| LIN[usize::from(v << 1 | v >> 4)];
+    // luminance times 65535 * 10000
+    let l = 2126 * five(rgb >> 11) + 7152 * LIN[usize::from(rgb >> 5 & 63)] + 722 * five(rgb & 31);
+    // black wins when (l + 0.05) / 0.05 > 1.05 / (l + 0.05), that is l > 0.17913
+    if u64::from(l) * 100_000 > 17_913 * 65_535 * 10_000 { crate::stock::BLACK } else { crate::stock::WHITE }
+}
+
+/// A color name from the loader, at most [`heapless_name::MAX`] ASCII bytes, without an allocator.
+pub mod heapless_name {
+    pub const MAX: usize = 16;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Name {
+        buf: [u8; MAX],
+        len: u8,
+    }
+    impl Name {
+        pub fn new(b: &[u8]) -> Name {
+            let mut buf = [0; MAX];
+            let len = b.len().min(MAX);
+            buf[..len].copy_from_slice(&b[..len]);
+            Name { buf, len: len as u8 }
+        }
+        pub fn as_str(&self) -> &str {
+            core::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,5 +300,43 @@ mod tests {
         assert_eq!(Face::parse(&b).color(), None);
         assert_eq!(Face::parse(&[0; RESPONSE]), Face::default());
         assert_eq!(Face::default().color(), None);
+    }
+
+    // the bytes the loader writes for ops 1 and 2 (wp2_core::accent::Effective::response)
+    #[test]
+    fn reads_the_setting() {
+        let mut b = [0u8; RESPONSE];
+        b[..13].copy_from_slice(&[0x8D, 0xB5, 0xAF, 0x3D, 6, 1, 0x1F, 0x6D, 8, 1, 0, 0, 0]);
+        let s = Setting::parse(&b).unwrap();
+        assert_eq!((s.choice, s.source, s.rgb, s.count, s.model, s.face_rgb, s.face_color), (6, Source::User, 0x6D1F, 8, 1, 0, 0));
+        assert_eq!(s.name(), Some("Blue"));
+        b[4] = 0;
+        b[5] = 2;
+        b[6..8].copy_from_slice(&0xF202u16.to_le_bytes());
+        b[10..13].copy_from_slice(&[0x02, 0xF2, 1]);
+        let s = Setting::parse(&b).unwrap();
+        assert_eq!((s.source, s.rgb, s.face_rgb, s.face_color, s.name()), (Source::Face, 0xF202, 0xF202, 1, None));
+        b[5] = 3;
+        assert_eq!(Setting::parse(&b).unwrap().source, Source::Stock);
+        assert_eq!(Setting::parse(&[0; RESPONSE]), Err(UNSUPPORTED));
+    }
+
+    #[test]
+    fn text_on_an_accent() {
+        for (name, rgb) in COLORS {
+            assert_eq!(on_accent(rgb), crate::stock::BLACK, "{name}");
+        }
+        assert_eq!(on_accent(0x0000), crate::stock::WHITE);
+        assert_eq!(on_accent(0xFFFF), crate::stock::BLACK);
+        // the Watch Pro 2 face's Blue (#424DF9) and Purple take white
+        assert_eq!(on_accent(0x427F), crate::stock::WHITE);
+        assert_eq!(on_accent(0x5A1D), crate::stock::WHITE);
+    }
+
+    #[test]
+    fn names_fit() {
+        let n = heapless_name::Name::new(b"Violet");
+        assert_eq!(n.as_str(), "Violet");
+        assert_eq!(heapless_name::Name::new(&[b'a'; 40]).as_str().len(), heapless_name::MAX);
     }
 }

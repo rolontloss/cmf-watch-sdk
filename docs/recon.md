@@ -1305,3 +1305,11 @@ Ghidra on the view manager (`0x1018B5xx…0x1018C698`), the view stack (`0x10189
 | Stair steps | the blocks at the lower left of emulator frames are outside the panel's circle and in no view's buffer (dumped mid-drag, `buf_probe.py`): the square emulator frame keeps stale pixels where the panel shows nothing (the panel update covers the circle's rows only, presumably). Tests save mid-drag frames through `harness.round_panel` | medium (emulator) |
 | Frame rate (emulator) | Cinder swipe run, UART `post fps`: 5–20 with the view underneath and the cut, as without the cut (the emulator caps it); loader held mid-drag: hello 9–13, lv-demo 7–13, direct-cube 42–48 (55–56 without the menu underneath) | medium (emulator) |
 | Not checked | a real watch: memory for two live views (or the face cache with its pages) during a drag; the cost of copying the corners (≈ 47 k px per buffer per step) and of the cache write-back on the 0x38… mapping; scan-out tearing on the corners while they are written; the first frame of the view underneath at x 0 before the first step | — |
+
+## Accent setting (loader of 2026-12-18): no new stock addresses
+
+The user's accent (docs/accent-color.md, "Setting") reads only the face list already recorded above, re-checked for
+this loader: `WfmPara` at `0x3801AE50` (JX402 1.0.0.73) and `0x38026CAC` (Watch 3 Pro 1.0.1.77), active entry `+7`
+for the color index; the emulator runs of 2026-12-18 read count, active entry and color there on both models. The
+setting file goes through the stock fs calls the loader already uses (`plat::fs`). Nothing else in the stock image
+is touched.
