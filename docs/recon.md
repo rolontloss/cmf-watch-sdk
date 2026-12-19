@@ -1436,3 +1436,11 @@ notifications as its own. The shell reads both straight from the stock's RAM (`f
 | Do-not-disturb | ux2sys `9` getter `0x100E16A0(u32 *out)`: all-day flag (`0x100E0A94`) or the timed window (`0x100E0ACC`, `0x101B9A90`), result also cached at `+0x1C` | high (static) |
 | figOS | the fork's `boards/wp2/board.c` polls every 250 ms (awake and paused): a new newest entry (slot, time) read the same at two polls is posted with `fig_notify` (its sound: figOS's buzz); first a full wake lock under id `0x105` lights the panel, the card follows at RESUME and the lock goes then (or after 5 s). Under do-not-disturb it only goes into the list. At start every stored entry goes into figOS's list, quietly, oldest first. Health reminders (`0x29`) are left to the stock. The list is not kept through a reboot (emulator: empty after `AT REBOOT`) | emulator: FUN_100C45A4 called on synthetic records and entries written by gdb |
 | Not checked | a real ANCS or phone-app notification (the emulator has no phone); the link flag on the watch | — |
+
+## Accent setting (loader of 2026-12-18): no new stock addresses
+
+The user's accent (docs/accent-color.md, "Setting") reads only the face list already recorded above, re-checked for
+this loader: `WfmPara` at `0x3801AE50` (JX402 1.0.0.73) and `0x38026CAC` (Watch 3 Pro 1.0.1.77), active entry `+7`
+for the color index; the emulator runs of 2026-12-18 read count, active entry and color there on both models. The
+setting file goes through the stock fs calls the loader already uses (`plat::fs`). Nothing else in the stock image
+is touched.
