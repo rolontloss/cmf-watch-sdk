@@ -4,6 +4,8 @@ use core::ffi::c_void;
 use wp2_core::wfguard::{self, Timers, WP2};
 
 pub extern "C" fn wp2_wf_boot(para: *mut u8) -> i32 {
+    // once per boot on ui_service, before the face loads: the background fall watch, if an app turned it on
+    crate::motion::load_resident();
     unsafe { wfguard::boot(&WP2, para, TIMERS) }
 }
 

@@ -33,6 +33,8 @@ pub struct Header {
     boot: unsafe extern "C" fn(),
     /// version 3: replaces `bl read_payload` at `ble_call` (ble.rs)
     ble: unsafe extern "C" fn(),
+    /// version 4: replaces sensor_service's `bl motion_consume` at `motion_call` (background motion, stub 20)
+    motion: unsafe extern "C" fn(),
 }
 
 unsafe impl Sync for Header {}
@@ -41,7 +43,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 3,
+    version: 4,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -53,6 +55,7 @@ pub static HEADER: Header = Header {
     view_name: &menu::NAME,
     boot: wp3_boot,
     ble: ble::wp3_ble_default,
+    motion: wp3_motion,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;
@@ -105,7 +108,43 @@ pub(crate) fn free(block: *mut u8) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wp3_wf_boot(para: *mut u8) -> i32 {
+    load_resident();
     unsafe { wfguard::boot(&WP3, para, TIMERS) }
+}
+
+// Background motion (stub 20, wp2-core resident.rs): the batch goes to the resident first while one is on (its entry
+// in StubRam not 0), then to the stock consumer with r0-r3 as they came (the address keeps its Thumb bit for `bx`).
+const RESIDENT_AT: u32 =
+    model::WP3.stub_ram + core::mem::offset_of!(wp2_core::layout::StubRam, resident) as u32;
+const CONSUME: u32 = model::WP3.motion_consume;
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn wp3_motion() {
+    core::arch::naked_asm!(
+        "push {{r0-r4, lr}}",
+        "ldr r4, ={at}",
+        "ldr r4, [r4]",
+        "cbz r4, 1f",
+        "blx r4",
+        "1:",
+        "pop {{r0-r4, lr}}",
+        "ldr r12, ={consume}",
+        "bx r12",
+        at = const RESIDENT_AT,
+        consume = const CONSUME,
+    )
+}
+
+// ui_service at boot (the face guard's boot hook, once per boot, before the face loads): `R.pkg` into a RES block. Its
+// entry is at offset 0 (fw/wp2-resident/link.ld, package.py), so the block is the entry
+fn load_resident() {
+    let ram = ble::ram();
+    if let Ok((block, _)) = wp2_core::port::load(&model::WP3, wp2_core::layout::RESIDENT_SLOT, &mut ram.load_file,
+                                                  &mut ram.load_scratch) {
+        ram.resident_block = block as u32;
+        ram.resident = block as u32 | 1;
+    }
 }
 
 pub extern "C" fn wp3_wf_saved() -> i32 {

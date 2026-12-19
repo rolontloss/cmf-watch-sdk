@@ -26,6 +26,9 @@ pub const GPS: u8 = 11;
 pub const TOUCH_MOVE: u8 = 12;
 // no ABI bump (docs/abi-1.4.md, "Motion"): x, y, delta = acceleration X, Y, Z in mg
 pub const MOTION: u8 = 13;
+// stub 20 (docs/abi-1.4.md, "Background fall watch"): the resident saw a hard fall while this app had the watch on;
+// the loader started the app for it if it was not running. No payload
+pub const FALL: u8 = 14;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Debug)]

@@ -508,6 +508,11 @@ class Verifier:
     # -- the rest with a concrete footprint
     def misc(self):
         m, img = self.m, self.img
+        target = img.bl(m.motion_call)
+        self.check("motion_call", target == m.motion_consume & ~1, f"bl -> {target and hex(target)}")
+        self.check("motion_consume", target == m.motion_consume & ~1, "target of motion_call")
+        name = img.data[m.ui_service_name - VBASE:m.ui_service_name - VBASE + 11]
+        self.check("ui_service_name", name == b"ui_service\0", f"{name!r}")
         if m.lv_font_default is not None:
             self.check("lv_font_default", m.lv_font_default in img.words(), "referenced as a pointer")
         if m.sport1_imgs is not None:
@@ -666,7 +671,7 @@ class StockImageMixin:
     def test_patch_sites_verified(self):
         for f in ("boot_call", "heap_literals", "ble_call", "applist_hook_slot", "view_start_literals",
                   "view_end_literals", "view_record", "data_opcode", "fs_ops_mkdir", "lv_obj_size", "fs_dirent",
-                  "ble_frame_reg"):
+                  "ble_frame_reg", "motion_call"):
             self.assertEqual(self.results[f][0], "verified", f"{f}: {self.results[f]}")
 
 

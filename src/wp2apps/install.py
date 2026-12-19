@@ -115,6 +115,9 @@ async def listing(s, count: int | None = None) -> dict[int, Header]:
 
 async def install(s, data: bytes, slot: int | None = None) -> int:
     pkg = package.parse(data)
+    if pkg.kind == package.KIND_RESIDENT:
+        raise ValueError("a resident is not installed by itself: the loader carries it and writes slot R when an "
+                         "app turns the background watch on")
     if pkg.kind == package.KIND_LOADER and slot not in (None, LOADER_SLOT):
         raise ValueError("a loader package goes to slot L")
     if pkg.kind != package.KIND_LOADER and slot == LOADER_SLOT:

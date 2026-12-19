@@ -8,15 +8,28 @@ out=$root/fw/target/thumbv7em-none-eabi/release
 mkdir -p "$root/target"
 cd "$root"
 if [ -f "$root/fw/wp2-loader/Cargo.toml" ]; then
-    (cd "$root/fw" && cargo build --release -p wp2-loader)
+    # the resident (slot R, background motion) first: each loader carries its model's package and writes it to slot R
+    # when an app turns the background watch on (wp2-loader build.rs, WP2_RESIDENT_PKG)
+    (cd "$root/fw" && cargo build --release -p wp2-resident)
+    llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$out/wp2-resident" target/resident.bin
+    rm -f target/resident.wp2app
+    uv run --locked wp2apps pack target/resident.bin --elf "$out/wp2-resident" --kind resident --name resident \
+        --version "${WP2_LOADER_VERSION:-1}" --output target/resident.wp2app
+    (cd "$root/fw" && cargo build --release -p wp2-resident --features wp3 --target-dir target/wp3)
+    out3=$root/fw/target/wp3/thumbv7em-none-eabi/release
+    llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$out3/wp2-resident" target/resident-wp3.bin
+    rm -f target/resident-wp3.wp2app
+    uv run --locked wp2apps pack target/resident-wp3.bin --elf "$out3/wp2-resident" --kind resident --model wp3 \
+        --name resident --version "${WP2_LOADER_VERSION:-1}" --output target/resident-wp3.wp2app
+    (cd "$root/fw" && WP2_RESIDENT_PKG="$root/target/resident.wp2app" cargo build --release -p wp2-loader)
     llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$out/wp2-loader" target/loader.bin
     rm -f target/loader.wp2app
     uv run --locked wp2apps pack target/loader.bin --elf "$out/wp2-loader" --kind loader --name loader \
         --version "${WP2_LOADER_VERSION:-1}" --output target/loader.wp2app
     # the Watch 3 Pro loader: the same crate with its own feature, in its own invocation and target dir (a feature of
     # the loader only, so the stubs never see it)
-    (cd "$root/fw" && cargo build --release -p wp2-loader --features wp3 --target-dir target/wp3)
-    out3=$root/fw/target/wp3/thumbv7em-none-eabi/release
+    (cd "$root/fw" && WP2_RESIDENT_PKG="$root/target/resident-wp3.wp2app" \
+        cargo build --release -p wp2-loader --features wp3 --target-dir target/wp3)
     llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$out3/wp2-loader" target/loader-wp3.bin
     rm -f target/loader-wp3.wp2app
     uv run --locked wp2apps pack target/loader-wp3.bin --elf "$out3/wp2-loader" --kind loader --model wp3 \

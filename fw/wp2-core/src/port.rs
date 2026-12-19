@@ -15,8 +15,9 @@ pub const MODEL_BYTE: usize = 0x38;
 /// none), and the header with the model byte cleared so `pkg::parse_header` accepts it.
 pub fn loader_model_ok(m: &Model, raw: &[u8; HEADER_SIZE]) -> Option<[u8; HEADER_SIZE]> {
     let kind = raw[6];
-    // WP2 loaders predate the byte and keep it 0
-    let want = if kind == crate::pkg::KIND_LOADER && m.model_id != 1 { m.model_id as u8 } else { 0 };
+    // WP2 loaders predate the byte and keep it 0; a resident (stub 20) is model code as a loader is
+    let bound = kind == crate::pkg::KIND_LOADER || kind == crate::pkg::KIND_RESIDENT;
+    let want = if bound && m.model_id != 1 { m.model_id as u8 } else { 0 };
     if raw[MODEL_BYTE] != want {
         return None;
     }
@@ -337,7 +338,7 @@ mod target {
 mod tests {
     use super::*;
     use crate::model::{WP2, WP3};
-    use crate::pkg::{KIND_APP, KIND_LOADER};
+    use crate::pkg::{KIND_APP, KIND_LOADER, KIND_RESIDENT};
 
     fn header(kind: u8, model: u8) -> [u8; HEADER_SIZE] {
         let mut h = [0u8; HEADER_SIZE];
@@ -366,6 +367,9 @@ mod tests {
         assert!(loader_model_ok(&WP3, &header(KIND_APP, 2)).is_none());
         assert!(loader_model_ok(&WP2, &header(KIND_LOADER, 0)).is_some());
         assert!(loader_model_ok(&WP2, &header(KIND_LOADER, 2)).is_none());
+        assert!(loader_model_ok(&WP3, &header(KIND_RESIDENT, 2)).is_some());
+        assert!(loader_model_ok(&WP3, &header(KIND_RESIDENT, 0)).is_none(), "a WP2 resident on WP3");
+        assert!(loader_model_ok(&WP2, &header(KIND_RESIDENT, 2)).is_none());
         // a WP3 loader on a WP2 stub: the reserved byte fails parse_header
         let mut raw = header(KIND_LOADER, 2);
         raw[..4].copy_from_slice(b"WP2A");

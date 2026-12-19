@@ -7,6 +7,7 @@ pub mod chan;
 pub mod emoji;
 pub mod etc2;
 pub mod events;
+pub mod fall;
 pub mod font8x8;
 #[cfg(target_os = "none")]
 pub mod fs;
@@ -25,6 +26,7 @@ pub mod pkg;
 pub mod port;
 pub mod proto;
 pub mod pwm;
+pub mod resident;
 pub mod stock;
 pub mod storage;
 pub mod swipe;

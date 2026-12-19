@@ -3,7 +3,7 @@
 # fw/target. The SDK (sdk/) and the simulator (sim/) are workspaces of their own.
 [workspace]
 resolver = "3"
-members = ["fw/wp2-core", "fw/wp2-stub", "fw/wp2-loader", "firmwares/*/wp2-stub", "firmwares/*/wp3-stub"]
+members = ["fw/wp2-core", "fw/wp2-stub", "fw/wp2-loader", "fw/wp2-resident", "firmwares/*/wp2-stub", "firmwares/*/wp3-stub"]
 exclude = ["sdk", "sim", "tests/probes/storage"]
 
 [workspace.package]

@@ -458,6 +458,21 @@ model! {
     gyro_on: Option<u32> = Ram,
     /// u8: the stock's wrist gestures want the gyroscope
     gyro_wrist: Option<u32> = Ram,
+
+    // --- background motion (stub 20, fall watch: resident.rs, docs/recon.md "Background motion")
+    /// `bl` in sensor_service's batch loop that hands each batch's descriptor copy to the stock's consumer
+    /// `(index, *desc)`; the stub's motion hook replaces it
+    motion_call: u32 = Site,
+    /// the consumer `motion_call` calls (step counting, raise to wake, ...)
+    motion_consume: u32 = Func,
+    /// send_async_msg(name, *msg): a 0x14-byte message {+2 type, +3 cmd, +0xC callback} into a service's queue
+    send_async: u32 = Func,
+    /// "ui_service": its loop runs the callback of a message type it does not handle (0x7E) on the UI thread
+    ui_service_name: u32 = Rom,
+    /// posts a key event (message 7) to "main", as raise to wake does with 0x20000036: wakes a dark panel
+    key_to_main: u32 = Func,
+    /// 1 while the panel is awake (the standby state's byte +8 is 0)
+    screen_awake: u32 = Func,
 }
 
 /// CMF Watch Pro 2, JX402 1.0.0.73.
@@ -774,6 +789,19 @@ pub const WP2: Model = Model {
     prop_gyro: None,
     gyro_on: None,
     gyro_wrist: None,
+    // own: sensor_service 0x10196B1E (k_msgq_get of the 0x18-byte descriptor, then this bl) + emu (gdb: the thread is
+    // sensor_service, r0 = 0, r1 = the copy of 0x380110E8, also with the panel dark in S1)
+    motion_call: 0x1019_6B2E,
+    motion_consume: 0x1004_D4B9,
+    // own: msgbox_cache_popup 0x100D6E68 posts through it; emu: returns 1, the message's callback then runs on
+    // ui_service (the loop 0x1018B234 skips types 3..9 and calls +0xC)
+    send_async: 0x1014_64B5,
+    ui_service_name: 0x101F_D8D0,
+    // own: the raise-to-wake branch 0x10196920 tail-calls it with 0x20000036; emu: lights a dark panel
+    // ("drop key workup", late-resume)
+    key_to_main: 0x1014_8A9D,
+    // own: the key handler 0x10054FA2 drops a key while it is 0
+    screen_awake: 0x1014_94B5,
 };
 
 /// Watch 3 Pro, jx402_08 1.0.1.77 (PLAN.md section 1; H and M rows only).
@@ -1211,6 +1239,19 @@ pub const WP3: Model = Model {
     gyro_on: Some(0x3808_4D3F),
     // source: disasm check_running_drive 0x101AD9D0: the byte at 0x3800A370 + 0x37
     gyro_wrist: Some(0x3800_A3A7),
+    // source: own: sensor_service's loop 0x101ADBA0 (k_msgq_get of the descriptor of 0x3805D9EC into sp + 0x20, then
+    // this bl to the veneer of the RAM code 0x2FF9998C), the WP2 pattern
+    motion_call: 0x101A_DBB6,
+    motion_consume: 0x1020_0E69,
+    // source: own: the key post 0x10155010 calls it with "main"; same body as WP2's
+    send_async: 0x1015_292D,
+    // source: own: the thread table's ui_service entry 0x1000049C (its loop 0x101A07D0 calls an unknown type's
+    // callback at 0x101A0896)
+    ui_service_name: 0x102A_DCD9,
+    // source: own: raise to wake 0x101AD8A2 tail-calls it with 0x10000036 / 0x20000036
+    key_to_main: 0x1015_5011,
+    // source: own: byte pattern of WP2's 0x101494B4 (standby state 0x380510CC)
+    screen_awake: 0x1015_5BD5,
 };
 
 pub const MODELS: [&Model; 2] = [&WP2, &WP3];

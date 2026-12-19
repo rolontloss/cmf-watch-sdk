@@ -1,6 +1,8 @@
 MEMORY { FLASH (rx) : ORIGIN = 0x1025A080, LENGTH = 0x8000 }
 
 PROVIDE(stock_heap_init = 0x10146AA5);
+/* model.rs WP2.motion_consume: the stock consumer the motion hook (motion.rs) goes on to */
+PROVIDE(stock_motion = 0x1004D4B9);
 ENTRY(wp2_boot)
 
 SECTIONS

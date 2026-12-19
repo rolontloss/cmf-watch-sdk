@@ -24,6 +24,7 @@ if STOCK_WP3 is None and os.environ.get("WP3_STOCK_APP"):
     STOCK_WP3 = Path(os.environ["WP3_STOCK_APP"]).read_bytes()
 MODEL_JSON = Path(__file__).resolve().parent.parent / "fw" / "wp2-core" / "model.json"
 MODEL_WP3 = {k: v["value"] for k, v in json.loads(MODEL_JSON.read_text())["wp3"].items()}
+MODEL_WP2 = {k: v["value"] for k, v in json.loads(MODEL_JSON.read_text())["wp2"].items()}
 
 
 def hexes(v):
@@ -36,14 +37,14 @@ BUILT_STUB = paths.ROOT / "target/wp2-stub.bin"
 def fake_stub(boot=0x1025A0A1, ble=0x1025A0C1, view_proc=0x1025A0E1, view_name=0x1025A100, applist=0, widget=0,
               entry=None, guard=None, types=None,
               proc_list=None, image_cf=None, image_unpack=None, source=None, wake=None, grid=None, emoji=None,
-              cards_read=None, gone=None, gesture=None, push=None):
+              cards_read=None, gone=None, gesture=None, push=None, motion=None):
     """entry: a widget registry entry placed at WIDGET_AT; guard: a header version 2 with those five hooks; types: a
     header version 3 with that procedural widget table, placed at TYPES_AT; proc_list: its image list hook;
     image_cf, image_unpack: the image loader's hooks; source: the data source hook; wake: a header version 4 with the
     late-resume hook; grid: a header version 5 with the Grid View layout; emoji: a header version 6 with the emoji font
     open; cards_read, gone: a header version 7 with the card list read and the deleted views' proc (0 = none);
     gesture: a header version 8 with the gesture table's address (0 = none); push: a header version 9 with the open
-    animation's push hook (0 = none)."""
+    animation's push hook (0 = none); motion: a header version 10 with the background motion hook (0 = none)."""
     fields = (boot, ble, view_proc, view_name, applist, widget)
     version = 1
     if guard is not None or types is not None:
@@ -52,18 +53,20 @@ def fake_stub(boot=0x1025A0A1, ble=0x1025A0C1, view_proc=0x1025A0E1, view_name=0
         fields, version = fields + (TYPES_AT, proc_list or 0, image_cf or 0, image_unpack or 0, source or 0), 3
     if wake is not None:
         fields, version = fields + (wake,), 4
-    later = (emoji, cards_read, gone, gesture, push)
+    later = (emoji, cards_read, gone, gesture, push, motion)
     if grid is not None or any(p is not None for p in later):
         fields += ((SKIP,) * 5 + (0,) * 5 + (0,))[len(fields) - 6:]
         fields, version = fields + (grid or 0,), 5
     if any(p is not None for p in later):
         fields, version = fields + (emoji or 0,), 6
-    if cards_read is not None or gone is not None or gesture is not None or push is not None:
+    if any(p is not None for p in later[1:]):
         fields, version = fields + (cards_read or 0, gone or 0), 7
-    if gesture is not None or push is not None:
+    if any(p is not None for p in later[3:]):
         fields, version = fields + (gesture or 0,), 8
-    if push is not None:
-        fields, version = fields + (push,), 9
+    if push is not None or motion is not None:
+        fields, version = fields + (push or 0,), 9
+    if motion is not None:
+        fields, version = fields + (motion,), 10
     stub = bytearray(b"WP2S" + struct.pack(f"<I{len(fields)}I", version, *fields) + bytes(0x100 if types is None else 0x200))
     if types is not None:
         at = TYPES_AT - 0x1025A080
@@ -124,6 +127,10 @@ def wp3_stub_v2(hooks=WP3_HOOKS, name=WP3_NAME, size=0x100):
 
 def wp3_stub_v3(boot=0x102BD2E5, ble=0x102BD2F1, size=0x100):
     return b"WP3S" + struct.pack("<12I", 3, *WP3_HOOKS, WP3_NAME, boot, ble) + bytes(size)
+
+
+def wp3_stub_v4(motion=0x102BD2F9, size=0x100):
+    return b"WP3S" + struct.pack("<13I", 4, *WP3_HOOKS, WP3_NAME, 0x102BD2E5, 0x102BD2F1, motion) + bytes(size)
 
 
 def wp3_synthetic_app():
@@ -301,6 +308,41 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(base[call:call + 4], firmware.thumb_bl(firmware.PUSH_JUMP_CALL, firmware.STOCK_JUMP))
         with self.assertRaises(ValueError):
             firmware.patch(STOCK, fake_stub(push=0x10000001))  # outside the stub
+
+    @skipUnless(HAVE_STOCK, "needs JX402_V1.0.0.73.bin")
+    def test_motion_hook(self):
+        call = firmware.MOTION_CALL - 0x10000000
+        self.assertEqual(STOCK[call:call + 4], firmware.thumb_bl(firmware.MOTION_CALL, firmware.STOCK_MOTION))
+        out = firmware.patch(STOCK, fake_stub(motion=0x1025A0C1))
+        self.assertEqual(out[call:call + 4], firmware.thumb_bl(firmware.MOTION_CALL, 0x1025A0C0))
+        base = firmware.patch(STOCK, fake_stub(motion=0))
+        self.assertEqual(base[call:call + 4], STOCK[call:call + 4])
+        with self.assertRaises(ValueError):
+            firmware.patch(STOCK, fake_stub(motion=0x10000001))  # outside the stub
+
+    def test_motion_constants_match_the_model(self):
+        for m, call, consume in ((MODEL_WP2, firmware.MOTION_CALL, firmware.STOCK_MOTION),
+                                 (MODEL_WP3, firmware.WP3_MOTION_CALL, firmware.WP3_STOCK_MOTION)):
+            self.assertEqual((hexes(m["motion_call"]), hexes(m["motion_consume"])), (call, consume | 1))
+
+    def test_wp3_v4_adds_motion(self):
+        app = wp3_synthetic_app()
+        for lit in firmware.WP3_HEAP_LITERALS:
+            struct.pack_into("<I", app, lit - 0x10000000, firmware.WP3_HEAP_OLD)
+        for at, target in ((firmware.WP3_BOOT_CALL, firmware.WP3_STOCK_HEAP_INIT),
+                           (firmware.WP3_BLE_CALL, firmware.WP3_STOCK_BLE_READ),
+                           (firmware.WP3_MOTION_CALL, firmware.WP3_STOCK_MOTION)):
+            app[at - 0x10000000:at - 0x10000000 + 4] = firmware.thumb_bl(at, target)
+        out = bytearray(app)
+        firmware.add_stub_wp3(out, wp3_stub_v4())
+        o = firmware.WP3_MOTION_CALL - 0x10000000
+        self.assertEqual(out[o:o + 4], firmware.thumb_bl(firmware.WP3_MOTION_CALL, 0x102BD2F8))
+        with self.assertRaisesRegex(ValueError, "stub"):
+            firmware.add_stub_wp3(bytearray(app), wp3_stub_v4(motion=0x1025A0C1))
+        # a v3 stub leaves the call alone
+        out = bytearray(app)
+        firmware.add_stub_wp3(out, wp3_stub_v3())
+        self.assertEqual(out[o:o + 4], app[o:o + 4])
 
     def test_drop_views_and_widgets(self):
         cinder = build.load(paths.ROOT / "firmwares/cinder")["wp2"]

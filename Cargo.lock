@@ -43,6 +43,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wp2-resident"
+version = "0.1.0"
+dependencies = [
+ "wp2-core",
+]
+
+[[package]]
 name = "wp2-stub"
 version = "0.1.0"
 dependencies = [

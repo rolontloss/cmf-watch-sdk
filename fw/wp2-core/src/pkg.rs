@@ -1,10 +1,12 @@
-use crate::layout::{APP_SIZE, LOADER_ABI_MINOR, LOADER_SIZE, LOADER_SLOT, SLOTS};
+use crate::layout::{APP_SIZE, LOADER_ABI_MINOR, LOADER_SIZE, LOADER_SLOT, RESIDENT_SIZE, RESIDENT_SLOT, SLOTS};
 
 pub const HEADER_SIZE: usize = 0x40;
 const MAGIC: &[u8; 4] = b"WP2A";
 const CRC_SPAN: usize = 0x34;
 pub const KIND_APP: u8 = 0;
 pub const KIND_LOADER: u8 = 1;
+/// stub 20: the resident (layout::RESIDENT_SLOT), loaded at boot and called with every motion batch
+pub const KIND_RESIDENT: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Header {
@@ -42,7 +44,7 @@ pub fn parse_header(raw: &[u8; HEADER_SIZE]) -> Result<Header, PkgError> {
         return Err(PkgError::HeaderCrc);
     }
     let kind = raw[6];
-    if kind > KIND_LOADER {
+    if kind > KIND_RESIDENT {
         return Err(PkgError::Kind);
     }
     let name: [u8; 24] = raw[8..0x20].try_into().unwrap();
@@ -67,6 +69,7 @@ pub fn parse_header(raw: &[u8; HEADER_SIZE]) -> Result<Header, PkgError> {
 pub fn check_slot(h: &Header, slot: u8) -> Result<(), PkgError> {
     let limit = match (slot, h.kind) {
         (LOADER_SLOT, KIND_LOADER) => LOADER_SIZE,
+        (RESIDENT_SLOT, KIND_RESIDENT) => RESIDENT_SIZE,
         (s, KIND_APP) if s < SLOTS => APP_SIZE,
         _ => return Err(PkgError::Kind),
     };
@@ -268,5 +271,23 @@ mod tests {
         let mut many = h;
         many.reloc_count = 5;
         assert_eq!(check_slot(&many, 0), Err(PkgError::Bounds));
+    }
+
+    #[test]
+    fn resident_slot() {
+        let mut r = parse_header(GOLDEN[..0x40].try_into().unwrap()).unwrap();
+        r.kind = KIND_RESIDENT;
+        assert!(check_slot(&r, RESIDENT_SLOT).is_ok());
+        assert_eq!(check_slot(&r, 0), Err(PkgError::Kind), "a resident is no app");
+        assert_eq!(check_slot(&r, LOADER_SLOT), Err(PkgError::Kind));
+        let app = parse_header(GOLDEN[..0x40].try_into().unwrap()).unwrap();
+        assert_eq!(check_slot(&app, RESIDENT_SLOT), Err(PkgError::Kind), "an app never loads as the resident");
+        r.image_size = RESIDENT_SIZE + 1;
+        assert_eq!(check_slot(&r, RESIDENT_SLOT), Err(PkgError::Bounds));
+        let mut raw: [u8; 0x40] = GOLDEN[..0x40].try_into().unwrap();
+        raw[6] = KIND_RESIDENT + 1;
+        let crc = crc32(0, &raw[..CRC_SPAN]);
+        raw[CRC_SPAN..CRC_SPAN + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(parse_header(&raw), Err(PkgError::Kind));
     }
 }

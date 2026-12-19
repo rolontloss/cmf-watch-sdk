@@ -42,6 +42,10 @@ GESTURE_LITERAL, STOCK_GESTURE = 0x10189144, 0x101FD85C
 # (docs/recon.md "Open animation")
 STUB_HEADER_V9 = struct.Struct("<4sIIIIIII5I5IIIIIIII")
 PUSH_JUMP_CALL, STOCK_JUMP = 0x101893EC, 0x101891F8
+# header version 10 adds background motion (fw/wp2-stub/src/motion.rs, stub 20): sensor_service's `bl` of the batch
+# consumer (model.rs motion_call / motion_consume; docs/recon.md "Background motion")
+STUB_HEADER_V10 = struct.Struct("<4sIIIIIII5I5IIIIIIIII")
+MOTION_CALL, STOCK_MOTION = 0x10196B2E, 0x1004D4B8
 VIEW_TABLE, VIEW_TABLE_END = 0x100004B8, 0x100013E8
 # 0x101461AC and 0x10055458 hold the same values but bound neighbouring tables (docs/recon.md)
 VIEW_START_LITERALS = (0x1018BC24, 0x1018DF3C)
@@ -103,7 +107,10 @@ WP3_STUB_HEADER = struct.Struct("<4sI5I")
 WP3_STUB_HEADER_V2 = struct.Struct("<4sI9I")
 # version 3 adds the boot hook (StubRam) and the install channel's hook (firmwares/fmc/wp3-stub ble.rs)
 WP3_STUB_HEADER_V3 = struct.Struct("<4sI11I")
-WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3}
+# version 4 adds background motion (stub 20): the hook on sensor_service's `bl` of the batch consumer
+WP3_STUB_HEADER_V4 = struct.Struct("<4sI12I")
+WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3, 4: WP3_STUB_HEADER_V4}
+WP3_MOTION_CALL, WP3_STOCK_MOTION = 0x101ADBB6, 0x10200E68
 # ResFbHeap size in three literal slots (model.rs heap_literals); the stub's StubRam takes its top 4 KiB
 WP3_HEAP_LITERALS = (0x1019C654, 0x1019C700, 0x1019C76C)
 WP3_HEAP_OLD = 0x636B00
@@ -385,16 +392,18 @@ def view_entries(app: bytes) -> list[tuple[str, bytes]]:
 def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> None:
     version = struct.unpack_from("<I", stub, 4)[0]
     header = {2: STUB_HEADER_V2, 3: STUB_HEADER_V3, 4: STUB_HEADER_V4, 5: STUB_HEADER_V5,
-              6: STUB_HEADER_V6, 7: STUB_HEADER_V7, 8: STUB_HEADER_V8, 9: STUB_HEADER_V9}.get(version, STUB_HEADER)
+              6: STUB_HEADER_V6, 7: STUB_HEADER_V7, 8: STUB_HEADER_V8, 9: STUB_HEADER_V9,
+              10: STUB_HEADER_V10}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
-    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture, push = \
-        (*rest[5:], *(0,) * 12)[:12]
+    types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture, push, motion = \
+        (*rest[5:], *(0,) * 13)[:13]
     base = APP_VBASE + STUB_OFFSET
-    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, push)
+    hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, push,
+             motion)
     code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in (1, 2, 3, 4, 5, 6, 7, 8, 9) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in range(1, 11) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if gesture:
@@ -458,6 +467,8 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
         put(out, GESTURE_LITERAL, struct.pack("<I", STOCK_GESTURE), struct.pack("<I", gesture))
     if push:
         put(out, PUSH_JUMP_CALL, thumb_bl(PUSH_JUMP_CALL, STOCK_JUMP), thumb_bl(PUSH_JUMP_CALL, push & ~1))
+    if motion:
+        put(out, MOTION_CALL, thumb_bl(MOTION_CALL, STOCK_MOTION), thumb_bl(MOTION_CALL, motion & ~1))
     if emoji:
         put(out, EMOJI_OPEN_CALL, thumb_bl(EMOJI_OPEN_CALL, STOCK_FS_OPEN), thumb_bl(EMOJI_OPEN_CALL, emoji & ~1))
     if types:
@@ -507,7 +518,8 @@ def patch_wp3(app: bytes, stub: bytes, *, label: str | None = None) -> bytes:
 def add_stub_wp3(out: bytearray, stub: bytes) -> None:
     """Version 1: the guard only. Version 2: also the app-list update slots and the stub's view, whose record goes
     into a copy of the view table after the stub (the stock literals are repointed at the copy, as on WP2).
-    Version 3: also the boot hook with the ResFbHeap shrunk by StubRam, and the BLE default-branch hook."""
+    Version 3: also the boot hook with the ResFbHeap shrunk by StubRam, and the BLE default-branch hook.
+    Version 4: also the background motion hook on sensor_service's batch consumer (stub 20)."""
     if len(stub) < WP3_STUB_HEADER.size:
         raise ValueError("bad stub header")
     magic, version = struct.unpack_from("<4sI", stub)
@@ -550,11 +562,14 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
         put(out, slot, struct.pack("<I", stock), struct.pack("<I", hook))
     put_guard(out, GUARD_WP3, guard)
     if hooks:
-        boot, ble = hooks
+        boot, ble, motion = (*hooks, 0)[:3]
         for lit in WP3_HEAP_LITERALS:
             put(out, lit, struct.pack("<I", WP3_HEAP_OLD), struct.pack("<I", WP3_HEAP_NEW))
         put(out, WP3_BOOT_CALL, thumb_bl(WP3_BOOT_CALL, WP3_STOCK_HEAP_INIT), thumb_bl(WP3_BOOT_CALL, boot & ~1))
         put(out, WP3_BLE_CALL, thumb_bl(WP3_BLE_CALL, WP3_STOCK_BLE_READ), thumb_bl(WP3_BLE_CALL, ble & ~1))
+        if motion:
+            put(out, WP3_MOTION_CALL, thumb_bl(WP3_MOTION_CALL, WP3_STOCK_MOTION),
+                thumb_bl(WP3_MOTION_CALL, motion & ~1))
 
 
 def add_label(out: bytearray, stock: bytes, name: str) -> str:

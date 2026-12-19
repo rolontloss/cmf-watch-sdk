@@ -46,6 +46,9 @@ pub const TOUCH_MOVE: u8 = 12;
 /// `delta` = the newest acceleration X, Y, Z in mg (1000 = 1 g). Every sample since the last event, and the
 /// gyroscope, come from [`Api::motion`].
 pub const MOTION: u8 = 13;
+/// A hard fall the watch saw while this app had the background fall watch on ([`Api::set_fall_watch`]): the loader
+/// started the app for it if it was not running (another app stops), the screen is on. No payload.
+pub const FALL: u8 = 14;
 /// `BUTTON`'s `x`: 0 the crown press, 1 the back swipe (loader 3 on; before, both 0).
 pub const FROM_SWIPE: i16 = 1;
 
@@ -505,6 +508,34 @@ impl Api {
         }
         let b = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(BUF)) };
         Some(Motion::from_bytes(b[4..].try_into().unwrap()))
+    }
+
+    /// Whether the background fall watch runs: `1` on, `0` off; [`E_UNSUPPORTED`] when the firmware or the loader has
+    /// none (stub 20 and on); `-22` on an older loader. See [`Api::set_fall_watch`].
+    pub fn fall_watch(&self) -> i32 {
+        static QUERY: [u8; 5] = [0x22, 1, 0, 0, 0];
+        self.fall_record(&QUERY)
+    }
+
+    /// Turns the background fall watch on for this app (`true`) or off. On, the watch looks for a hard fall (a free
+    /// fall, an impact, then lying still) in the accelerometer's stream all the time, also with no app open and the
+    /// screen off, and stays on across reboots; on a fall it lights the screen and starts this app, which gets a
+    /// [`FALL`] event. The watch belongs to one app: the last one that turned it on. It goes off with this call, when
+    /// the app is deleted, or when another app takes the watch. The stock reads the accelerometer anyway, so the cost is
+    /// the detector's own work, about five times a second. `0`; [`E_UNSUPPORTED`] when the firmware or the loader has
+    /// none; `-1` outside the app thread's run; `-5`/`-12` when its file cannot be written or loaded; `-22` on an older
+    /// loader. Waits for the loader's UI tick.
+    pub fn set_fall_watch(&self, on: bool) -> i32 {
+        static ON: [u8; 5] = [0x22, 1, 0, 0, 1];
+        static OFF: [u8; 5] = [0x22, 1, 0, 0, 2];
+        self.fall_record(if on { &ON } else { &OFF })
+    }
+
+    fn fall_record(&self, r: &'static [u8; 5]) -> i32 {
+        if self.abi_minor < 2 {
+            return -22;
+        }
+        (self.lv_submit)(r.as_ptr(), r.len())
     }
 
     /// Sends a music command to the phone ([`MEDIA_PLAY`], [`MEDIA_PAUSE`], [`MEDIA_PREV`], [`MEDIA_NEXT`],

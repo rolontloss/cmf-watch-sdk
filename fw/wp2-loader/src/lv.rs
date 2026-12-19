@@ -261,6 +261,9 @@ pub fn tick() {
     } else if let Some(cmd) = lvcmd::file(buf) {
         // FILE as well; a read lands in the record (in the app block, checked in submit)
         crate::svc::file(cmd, (buf.as_ptr() as *mut u8, buf.len()))
+    } else if let Some(cmd) = lvcmd::fall_watch(buf) {
+        // FALL_WATCH: NAND and the RES heap, on ui_service as storage (fall.rs)
+        crate::fall::request(cmd)
     } else if wp2_core::accent::request(buf).is_some() {
         crate::accent::execute(unsafe { core::slice::from_raw_parts_mut(buf.as_ptr() as *mut u8, buf.len()) })
     } else {

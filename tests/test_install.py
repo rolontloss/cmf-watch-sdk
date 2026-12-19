@@ -39,6 +39,12 @@ def sample(name="hello", kind=package.KIND_APP, model="wp2"):
 
 
 class InstallFlowTest(unittest.IsolatedAsyncioTestCase):
+    async def test_resident_is_refused(self):
+        s = FakeSession({})
+        with self.assertRaisesRegex(ValueError, "loader carries it"):
+            await install.install(s, sample("resident", package.KIND_RESIDENT))
+        self.assertEqual(s.calls, [])
+
     async def test_first_free_slot(self):
         s = FakeSession({0: sample("other")[:64]})
         self.assertEqual(await install.install(s, sample()), 1)

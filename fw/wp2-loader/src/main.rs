@@ -12,6 +12,8 @@ mod app;
 #[cfg(target_os = "none")]
 mod display;
 #[cfg(target_os = "none")]
+mod fall;
+#[cfg(target_os = "none")]
 mod accent;
 #[cfg(target_os = "none")]
 mod mic;
@@ -136,11 +138,17 @@ mod view {
                 let m = st();
                 m.scr = scr;
                 m.entries = menu::scan();
+                crate::fall::sweep(|slot| listed(m, slot).is_some());
                 menu::lv::build(scr, &m.entries, row_cb, long_cb);
                 m.page = crate::plat::view::page_slot(view_id);
                 app::ON_PAGE.store(m.page.is_some(), Ordering::Release);
                 match m.page {
                     Some(slot) => launch_page(m, slot),
+                    // the resident opened the view for a fall (wp2-resident): the tick starts the app (fall.rs)
+                    None if crate::fall::pending() => {
+                        let raw = core::mem::take(&mut crate::plat::stub_ram().launch);
+                        m.back = raw & wp2_core::layout::LAUNCH_BACK != 0;
+                    }
                     None => launch_widget(m),
                 }
                 0
@@ -394,6 +402,33 @@ mod view {
         }
     }
 
+    // the menu's row of an app slot, and its package name
+    fn listed(m: &Menu, slot: u8) -> Option<(usize, [u8; 24])> {
+        m.entries.iter().position(|e| e.is_some_and(|e| e.slot == slot)).map(|row| (row, m.entries[row].unwrap().name))
+    }
+
+    // a fall the resident saw (fall.rs): the app that turned the watch on gets a FALL event, started first if needed
+    // (another app stops, as when a menu row is tapped while one runs)
+    fn take_fall(m: &mut Menu) {
+        let running = app::running().then(|| crate::plat::stub_ram().running_slot);
+        let Some(slot) = crate::fall::take(running, |s| listed(m, s).map(|(_, name)| name)) else { return };
+        let Some((row, _)) = listed(m, slot) else { return };
+        if app::running() {
+            swipe::reset();
+            app::stop_app();
+        }
+        m.failed = None;
+        m.launched = row;
+        match app::launch(slot) {
+            Ok(()) => show_app(true),
+            Err(code) => {
+                crate::plat::stub_ram().fall = 0;
+                show_app(false);
+                fail(row, code);
+            }
+        }
+    }
+
     // the app's page (view 0xF8 + slot): start it at once, the stock pauses it (DEFOCUS) while the page is away. An
     // app that did not declare a page, or no app, leaves the menu
     fn launch_page(m: &mut Menu, slot: u8) {
@@ -485,6 +520,7 @@ mod view {
         m.failed = None;
         menu::lv::delete();
         m.entries = menu::scan();
+        crate::fall::sweep(|slot| listed(m, slot).is_some());
         menu::lv::build(m.scr, &m.entries, row_cb, long_cb);
     }
 
@@ -541,6 +577,7 @@ mod view {
                 }
             }
         }
+        take_fall(m);
         if !app::running() {
             m.button_at = 0;
             let answered = m.answer != 0;

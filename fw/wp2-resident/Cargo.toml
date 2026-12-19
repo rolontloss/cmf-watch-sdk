@@ -1,0 +1,17 @@
+[package]
+name = "wp2-resident"
+description = "Relocatable background motion code in slot R: the fall watch that runs with no app open (stub 20)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+# build for the Watch 3 Pro (jx402_08 1.0.1.77), as wp2-loader's feature: of this crate only
+wp3 = []
+
+[dependencies]
+wp2-core = { path = "../wp2-core" }
+
+[[bin]]
+name = "wp2-resident"
+bench = false

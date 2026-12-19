@@ -715,6 +715,21 @@ pub fn motion(buf: &[u8]) -> bool {
     buf.len() == 4 + crate::motion::LEN && buf[..4] == [0x21, crate::motion::LEN as u8, 0, 0]
 }
 
+/// FALL_WATCH record (op 0x22, handle 0, payload `[cmd]`), alone in a batch: the background fall watch (stub 20,
+/// docs/abi-1.4.md "Background fall watch"). `FALL_WATCH_QUERY` answers 1 on, 0 off; `FALL_WATCH_ON` writes the
+/// resident to slot R for the calling app and starts it, `FALL_WATCH_OFF` stops it and deletes the file. -95 when the
+/// stub or the loader has none. On an older loader op 0x22 is `Malformed` (-22).
+pub const FALL_WATCH_QUERY: u8 = 0;
+pub const FALL_WATCH_ON: u8 = 1;
+pub const FALL_WATCH_OFF: u8 = 2;
+
+pub fn fall_watch(buf: &[u8]) -> Option<u8> {
+    match *buf {
+        [0x22, 1, 0, 0, cmd @ FALL_WATCH_QUERY..=FALL_WATCH_OFF] => Some(cmd),
+        _ => None,
+    }
+}
+
 /// LV_DIR_LEFT / LV_DIR_RIGHT.
 pub const DIR_LEFT: u8 = 1;
 pub const DIR_RIGHT: u8 = 2;
@@ -1001,6 +1016,10 @@ mod tests {
         assert_eq!(touch_moves(&[0x20, 1, 0, 0, 1]), Some(true));
         assert_eq!(touch_moves(&[0x20, 1, 0, 0, 0]), Some(false));
         assert_eq!(touch_moves(&[0x20, 1, 0, 0, 3]), None);
+        assert_eq!(fall_watch(&[0x22, 1, 0, 0, 0]), Some(FALL_WATCH_QUERY));
+        assert_eq!(fall_watch(&[0x22, 1, 0, 0, 2]), Some(FALL_WATCH_OFF));
+        assert_eq!(fall_watch(&[0x22, 1, 0, 0, 3]), None);
+        assert_eq!(fall_watch(&[0x22, 2, 0, 0, 1, 0]), None);
         assert_eq!(touch_moves(&[0x1F, 1, 0, 0, 1]), None);
         for op in [0x1C, crate::memory::OP, crate::accent::OP] {
             assert!(status_bar(&[op, 1, 0, 0, 1]).is_none() && touch_moves(&[op, 1, 0, 0, 1]).is_none(), "display, memory, accent: taken");

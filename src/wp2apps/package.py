@@ -14,6 +14,8 @@ ABI = 1
 ABI_MINOR = 0
 KIND_APP = 0
 KIND_LOADER = 1
+KIND_RESIDENT = 2  # stub 20: the background motion code in slot R (wp2-core resident.rs)
+RESIDENT_SIZE = 0x2000  # wp2-core layout.rs
 APP_SIZE = 0x20000
 LOADER_SIZE = 0x20000  # stub 11; wp2-core layout.rs
 LOADER_SIZE_OLD = 0x10000  # what stubs up to 10 take
@@ -21,9 +23,10 @@ STUB_BIG_LOADER = 11
 NAME_BYTES = 23
 # header byte 0x38 (the first reserved byte): the model a loader is built for, 0 for a Watch Pro 2 loader and for
 # every app (apps are model-free). A WP2 stub rejects any non-zero reserved byte, so it refuses a Watch 3 Pro
-# loader; the Watch 3 Pro stub requires its model there (wp2-core port.rs).
+# loader; the Watch 3 Pro stub requires its model there (wp2-core port.rs). A resident is bound the same way.
 MODEL_OFFSET = 0x38
 LOADER_MODELS = {"wp2": 0, "wp3": 2}
+MODEL_KINDS = (KIND_LOADER, KIND_RESIDENT)
 
 
 WIDGET, PAGE = 1, 2  # app_features! flags (sdk cmf-wp2-app, wp2-core pkg.rs)
@@ -126,11 +129,13 @@ PC_RELATIVE = {0, 3, 10, 11, 30, 42, 51, 53, 54, 102, 103}
 def _check(image: bytes, name: bytes, kind: int, entry: int, relocs: Sequence[int]) -> None:
     if not 1 <= len(name) <= NAME_BYTES:
         raise ValueError(f"name must be 1..{NAME_BYTES} UTF-8 bytes, got {len(name)}")
-    if kind not in (KIND_APP, KIND_LOADER):
+    if kind not in (KIND_APP, KIND_LOADER, KIND_RESIDENT):
         raise ValueError(f"unknown kind {kind}")
     if not 0 <= entry < len(image):
         raise ValueError(f"entry {entry:#x} is outside the {len(image)}-byte image")
-    limit = APP_SIZE if kind == KIND_APP else LOADER_SIZE
+    if kind == KIND_RESIDENT and entry:
+        raise ValueError("a resident's entry is at offset 0 (the stub calls its block)")
+    limit = {KIND_APP: APP_SIZE, KIND_LOADER: LOADER_SIZE, KIND_RESIDENT: RESIDENT_SIZE}[kind]
     if len(image) > limit:
         raise ValueError(f"image is {len(image)} bytes; the region holds {limit}")
     previous = -1
@@ -157,8 +162,8 @@ def pack(image: bytes, *, name: str, version: int, entry: int = 0, kind: int = K
         raise ValueError("only an app carries widget icons")
     if model not in LOADER_MODELS:
         raise ValueError(f"unknown model {model!r}")
-    if LOADER_MODELS[model] and kind != KIND_LOADER:
-        raise ValueError("only a loader carries a model; apps run on every model")
+    if LOADER_MODELS[model] and kind not in MODEL_KINDS:
+        raise ValueError("only a loader or a resident carries a model; apps run on every model")
     fields[11] = bytes([LOADER_MODELS[model]]) + bytes(7)
     return HEADER.pack(*fields) + image + table + (widget_trailer(widget_icons) if widget_icons else b"")
 
@@ -172,7 +177,7 @@ def parse(data: bytes) -> Package:
         raise ValueError("not a WP2 app package")
     if zlib.crc32(data[:HEADER_CRC_SPAN]) != header_crc:
         raise ValueError("header CRC mismatch")
-    if any(reserved[1:]) or reserved[0] not in LOADER_MODELS.values() or reserved[0] and kind != KIND_LOADER:
+    if any(reserved[1:]) or reserved[0] not in LOADER_MODELS.values() or reserved[0] and kind not in MODEL_KINDS:
         raise ValueError("reserved header bytes are not zero")
     if abi != ABI:
         raise ValueError(f"unsupported ABI {abi}")

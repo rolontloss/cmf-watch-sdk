@@ -19,7 +19,7 @@ def cmd_pack(args):
     image = args.image.read_bytes()
     elf = args.elf.read_bytes()
     entry = package.check_elf(image, elf)
-    kind = package.KIND_LOADER if args.kind == "loader" else package.KIND_APP
+    kind = {"app": package.KIND_APP, "loader": package.KIND_LOADER, "resident": package.KIND_RESIDENT}[args.kind]
     icons = package.widget_icons_dir(args.widget_icons) if args.widget_icons else ()
     if args.widget_icons and not icons:
         raise ValueError(f"no PNG in {args.widget_icons}")
@@ -399,9 +399,9 @@ def parser():
     pack.add_argument("--version", type=int, required=True)
     pack.add_argument("--output", type=Path, required=True)
     pack.add_argument("--elf", type=Path, required=True, help="Linked ELF: entry/length check and relocation table")
-    pack.add_argument("--kind", choices=("app", "loader"), default="app")
+    pack.add_argument("--kind", choices=("app", "loader", "resident"), default="app")
     pack.add_argument("--model", choices=tuple(package.LOADER_MODELS), default="wp2",
-                      help="the watch a loader is built for (header byte 0x38); apps run on every model")
+                      help="the watch a loader or resident is built for (header byte 0x38); apps run on every model")
     pack.add_argument("--widget-icons", type=Path, metavar="DIR",
                       help="40x40 RGBA PNGs, file name order = icon index (docs/app-icons.md)")
     pack.set_defaults(handler=cmd_pack)

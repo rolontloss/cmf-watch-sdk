@@ -680,6 +680,37 @@ SDK: `Api::accelerometer(on) -> i32`, `Api::gyroscope(on) -> i32`, `Api::motion(
 
 `0`, `-1` while the app holds neither sensor, `-11` with no batch yet.
 
+## Background fall watch (stub 20, next loader, no ABI bump)
+
+A hard-fall detector that runs all the time, with no app open and the panel dark, for the app that turned it on.
+Stock side, sizes and power: `docs/recon.md`, "Background motion". Logic: `fw/wp2-core/src/fall.rs` (the same as the
+Fall alert app's `detect.rs`) driven by `fw/wp2-core/src/resident.rs`.
+
+SDK: `Api::fall_watch() -> i32` (1 on, 0 off), `Api::set_fall_watch(on) -> i32`, event `FALL` = 14.
+
+- The firmware (stub 20) hooks the stock's batch loop on sensor_service: every accelerometer batch (5 samples, five a
+  second) goes to the resident first, then to the stock's own consumer. The resident is a small relocatable package
+  (kind 2, slot R, `R.pkg`, at most 8 KiB) that the loader carries for its model; with the watch off the hook costs one
+  load and one compare per batch.
+- `set_fall_watch(true)` (UI tick): the loader writes the resident with the caller's slot to `R.pkg` and the caller's
+  package name to `R.own`, loads it into a RES block (or reuses the one loaded at boot) and sets `StubRam.resident`.
+  The stub loads `R.pkg` again at every boot (the face guard's boot hook), so the watch survives a reboot.
+  `set_fall_watch(false)` clears `StubRam.resident` and deletes both files; the block stays until the next boot.
+- On a fall (then a minute of quiet) the resident posts one message to ui_service; its callback on the UI thread sets
+  `StubRam.fall`, wakes a dark panel as raise to wake does (key `0x20000036` to "main") and, with no loader view open,
+  opens it with the app's slot as a tap in the stock list would. The loader starts the app (another app it runs stops)
+  and queues `FALL`. Back returns to what was on screen.
+- The watch goes off when the app is deleted (the menu lists the apps) or another app is installed in its slot (the
+  name in `R.own` differs).
+- `-95` with a stub before 20 or a loader built without the resident, `-1` with no app running, `-22` on an older
+  loader.
+
+### Wire format
+
+```text
+[0x22, 1, 0, 0, cmd u8]   FALL_WATCH record, alone in a batch: 0 query, 1 on, 2 off
+```
+
 ## The back swipe off (SDK only)
 
 `BUTTON`'s `x` tells the crown press (0) from the right swipe (`FROM_SWIPE`, 1). An app that owns back can call

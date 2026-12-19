@@ -39,11 +39,20 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 18 = the previous screen under the back swipe, the page cut to its circle (underlay.rs)
 // 19 = Cinder: a new screen opened by a tap slides in from the right over the old one (open.rs); stub header
 //      version 9
-pub const STUB_VERSION: u32 = 19;
+// 20 = background motion (fall watch): the stub's hook on sensor_service's batch call hands every motion batch to the
+//      resident (RESIDENT_SLOT, R.pkg), which the stub loads at boot (resident.rs; WP2 header version 10, Watch 3 Pro
+//      header version 4)
+pub const STUB_VERSION: u32 = 20;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // stub 15: BEGIN/DELETE for this slot install or remove the emoji pack, /NAND:/wp2apps/M.pkg (docs/emoji.md)
 pub const EMOJI_SLOT: u8 = 0xFD;
+// stub 20: the resident, /NAND:/wp2apps/R.pkg: a small package of kind KIND_RESIDENT the stub loads into a RES block at
+// boot and calls with every motion batch (fall watch, wp2_core::resident). The loader writes it (and R.own, the
+// package name of the app that turned it on) when an app turns the watch on, and deletes both when it turns it off
+pub const RESIDENT_SLOT: u8 = 0xFC;
+// a resident's image budget (it stays loaded from boot on)
+pub const RESIDENT_SIZE: u32 = 0x2000;
 pub const STUB_RAM: u32 = 0x3871_EEC0;
 pub const STUB_RAM_SIZE: u32 = 0x1000;
 // stub 11: 128 KiB. A budget, not a reserve: the stub allocates exactly the image from ResFbHeap, and only while the
@@ -93,6 +102,7 @@ fn file_path(slot: u8, ext: &[u8; 3]) -> [u8; 24] {
     let name = match slot {
         LOADER_SLOT => b'L',
         EMOJI_SLOT => b'M',
+        RESIDENT_SLOT => b'R',
         _ => b"0123456789ABCDEF"[usize::from(slot & 15)],
     };
     let dir = &DIR[..DIR.len() - 1];
@@ -194,6 +204,18 @@ pub struct StubRam {
     pub opens: u32,
     // e2e: the slide's length in ms instead of open.rs SLIDE_MS (0), to catch frames in the middle of it
     pub open_ms: u16,
+    // stub 20: the resident (wp2_core::resident): its entry (Thumb bit set) while the background watch is on, 0 off. Set
+    // by the stub at boot or by the loader when an app turns the watch on; the stub's motion hook calls it when not 0
+    // (this stub zeroes StubRam at boot, so no magic is needed). `resident_block` is its RES block, never freed: a
+    // turned-off watch only clears `resident`, so a batch the sensor thread is handing over never runs in freed memory
+    pub resident: u32,
+    pub resident_block: u32,
+    // stub 20: a fall the resident saw, for the loader (UI thread): 1 = pending; `fall_slot` = the app's slot + 1 that
+    // turned the watch on (resident.rs SLOT_MARK); `falls` counts them since boot (e2e)
+    pub fall: u8,
+    pub fall_slot: u8,
+    pub _fall_pad: [u8; 2],
+    pub falls: u32,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
@@ -254,6 +276,12 @@ mod tests {
         assert_eq!(offset_of!(StubRam, open_ready), 0xC15);
         assert_eq!(offset_of!(StubRam, opens), 0xC20);
         assert_eq!(offset_of!(StubRam, open_ms), 0xC24);
+        // stub 20, read by tests/test_fall_e2e.py
+        assert_eq!(offset_of!(StubRam, resident), 0xC28);
+        assert_eq!(offset_of!(StubRam, resident_block), 0xC2C);
+        assert_eq!(offset_of!(StubRam, fall), 0xC30);
+        assert_eq!(offset_of!(StubRam, fall_slot), 0xC31);
+        assert_eq!(offset_of!(StubRam, falls), 0xC34);
         assert!(size_of::<StubRam>() <= 0xE00);
     }
 
@@ -272,6 +300,8 @@ mod tests {
     fn slot_paths() {
         assert_eq!(&slot_path(LOADER_SLOT, false)[..21], b"/NAND:/wp2apps/L.pkg\0");
         assert_eq!(&slot_path(EMOJI_SLOT, false)[..21], b"/NAND:/wp2apps/M.pkg\0");
+        assert_eq!(&slot_path(RESIDENT_SLOT, false)[..21], b"/NAND:/wp2apps/R.pkg\0");
+        assert_eq!(&owner_path(RESIDENT_SLOT)[..21], b"/NAND:/wp2apps/R.own\0");
         assert_eq!(&slot_path(3, true)[..21], b"/NAND:/wp2apps/3.tmp\0");
         assert!(slot_path(3, true)[21..].iter().all(|&b| b == 0));
         assert_eq!(&DIR[..], b"/NAND:/wp2apps\0");

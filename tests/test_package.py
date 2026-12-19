@@ -230,6 +230,18 @@ if __name__ == "__main__":
 
 
 class ModelByteTest(unittest.TestCase):
+    def test_resident(self):
+        r = package.pack(bytes(64), name="resident", version=1, kind=package.KIND_RESIDENT, model="wp3")
+        pkg = package.parse(r)
+        self.assertEqual((pkg.kind, pkg.model), (package.KIND_RESIDENT, "wp3"))
+        package.pack(bytes(package.RESIDENT_SIZE), name="resident", version=1, kind=package.KIND_RESIDENT)
+        with self.assertRaisesRegex(ValueError, "region holds"):
+            package.pack(bytes(package.RESIDENT_SIZE + 4), name="resident", version=1, kind=package.KIND_RESIDENT)
+        with self.assertRaisesRegex(ValueError, "unknown kind"):
+            package.pack(bytes(64), name="x", version=1, kind=3)
+        with self.assertRaisesRegex(ValueError, "offset 0"):
+            package.pack(bytes(64), name="resident", version=1, kind=package.KIND_RESIDENT, entry=4)
+
     def test_loader_model_byte(self):
         wp3 = package.pack(bytes(64), name="loader", version=1, kind=package.KIND_LOADER, model="wp3")
         self.assertEqual(wp3[package.MODEL_OFFSET], 2)
@@ -241,7 +253,7 @@ class ModelByteTest(unittest.TestCase):
         self.assertGreaterEqual(package.MODEL_OFFSET, package.HEADER_CRC_SPAN + 4)
 
     def test_apps_carry_no_model(self):
-        with self.assertRaisesRegex(ValueError, "only a loader"):
+        with self.assertRaisesRegex(ValueError, "only a loader or a resident"):
             package.pack(bytes(64), name="app", version=1, model="wp3")
         bad = bytearray(package.pack(bytes(64), name="app", version=1))
         bad[package.MODEL_OFFSET] = 2
