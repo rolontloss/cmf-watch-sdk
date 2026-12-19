@@ -80,16 +80,24 @@ palette. The setting makes the accent a watch-wide choice the loader keeps:
 - **Follow face** (the default, and the behavior before the setting): the face's color when its palette is known,
   else the stock accent.
 - **A color** of the palette below, whatever the face shows.
+- **Custom** (loader with setting version 2): any RGB565 color, set from a hex value on the phone. The watch keeps it while
+  another choice is active, so Custom stays a stop on the crown once set.
 
-The loader keeps the choice in `/NAND:/wp2apps/accent.cfg` (8 bytes: `"WPAC"`, version 1, choice, its complement, 0;
-written as `accent.new` and renamed, so a cut write leaves the old file). No file, or a damaged one, means Follow face;
-choosing Follow face deletes the file. It survives a reboot and a loader update; `wp2apps` never writes it.
+The loader keeps the setting in `/NAND:/wp2apps/accent.cfg`, written as `accent.new` and renamed, so a cut write leaves
+the old file. Version 2 is 10 bytes: `"WPAC"`, 2, choice (0, 1 to 8, or `0x80` Custom), its complement, 1 when a
+custom color is saved (else 0), the custom RGB565 `u16` LE. The first loader wrote version 1 (the first 8 bytes, with
+version 1 and a 0 in place of the flag), which the newer one still reads. No file, or a damaged one, means Follow
+face; Follow face with no custom color saved deletes the file. It survives a reboot and a loader update; `wp2apps`
+never writes it.
 
 The Accent app (fmctools/apps `apps/accent`) is the picker: the crown turns through Follow face and the eight colors
 with a live preview, a crown press (or a tap) sets the one shown, a right swipe leaves. The phone sets it too: the
 app reads key `accent` from its storage in FMC Companion when it opens (`fmc://set?app=accent&key=accent&value=Teal`,
-or typed on the app's page); the value is a color name, `Follow face` or `face`, or the number 0 to 8. A phone value
-is applied once, so a later choice on the watch stays.
+or typed on the app's page); the value is a color name, `Follow face` or `face`, the number 0 to 8, or a hex color
+(`#22CFE0`, `#2CE`, or six digits without the `#`) for Custom. A phone value is applied once, so a later choice on
+the watch stays. FMC Companion's Accent page has the palette, the system color picker and a hex field; it shows the
+color as the panel draws it (RGB565 drops the low bits: `#800080` shows as `#840084`) and its contrast on black,
+noting a color under 3:1 as too dark to read as text. The loader takes any value: the user decides.
 
 ### The palette
 
@@ -128,30 +136,34 @@ values are the sampled ones with the emulator's dimming undone (`FACE_WP2`: the 
 each channel times 255/160, capped), so the watch gets the face's real color; the Watch 3 Pro samples reach full
 scale and are used as sampled. Any other face, or none set: the stock accent, reported as source 3.
 
-### Ops 1 to 3
+### Ops 1 to 4
 
 The same 132-byte record as op 0 (`[0x1E, 0x80, 0, 0, op, index u16 LE, 0, 124 bytes]`). Op 0 keeps its meaning.
 
 | Op | Index | Answers |
 |---|---|---|
 | 1 get | 0 | the effective accent (below) |
-| 2 set | 0 = Follow face, 1 to 8 a color | saves to NAND, then answers as op 1; `-5` if NAND refused |
+| 2 set | 0 = Follow face, 1 to 8 a color, `0x80` the saved custom color | saves to NAND, then answers as op 1; `-5` if NAND refused, `-2` for `0x80` with no custom color saved |
 | 3 color | 1 to 8 | `magic u32`, RGB565 `u16` at 4, name length at 6, ASCII name from 8 |
+| 4 custom | the RGB565 color | saves it as the custom color and chooses it, then answers as op 1 (loader with setting version 2) |
 
-Op 1 and 2 response (offsets in the response space, which starts 8 bytes into the record):
+Op 1, 2 and 4 response (offsets in the response space, which starts 8 bytes into the record):
 
 | Offset | Field |
 |---|---|
 | 0 | magic u32 LE `0x3DAFB58D` |
-| 4 | choice: 0 Follow face, 1 to 8 |
+| 4 | choice: 0 Follow face, 1 to 8, `0x80` Custom |
 | 5 | source: 1 the user's color, 2 the face's color, 3 the stock accent |
 | 6 | effective RGB565 u16 LE |
 | 8 | colors in the palette |
 | 9 | model: 0 Watch Pro 2, 1 Watch 3 Pro |
 | 10 | the face color's RGB565 u16 LE, 0 when unknown |
 | 12 | the face's color index (op 0's) |
+| 13 | 1 when a custom color is saved, else 0 (always 0 on the loader of 2026-12-18) |
+| 14 | the custom RGB565 u16 LE |
 
-Any other op or index: `-22`. A loader from before the setting answers `-22` to ops 1 to 3 (the SDK turns that into
+Any other op or index: `-22`. The loader of 2026-12-18 answers `-22` to op 4, and a loader from before the setting to
+ops 1 to 4 (the SDK turns that into
 `UNSUPPORTED`), a Watch 3 Pro loader before the face list `-95` to all of them.
 
 ### SDK
@@ -160,9 +172,12 @@ Any other op or index: `-22`. A loader from before the setting answers `-22` to 
 use cmf_wp2_app::accent::{self, Accent, Source};
 let color = accent::accent_or_stock(api);  // i32 RGB565 for LVGL or the canvas: the setting, or the stock accent
 let a = Accent::open(api)?;
-let s = a.get()?;                           // Setting { choice, source, rgb, count, model, face_color, face_rgb }
+let s = a.get()?;                           // Setting { choice, source, rgb, count, model, face_color, face_rgb, custom }
 a.set(5)?;                                  // Teal; a.set(accent::FOLLOW_FACE) goes back to the face
 a.color(1);                                 // Some(("Orange", 0xFA23)) from the loader
+a.set_rgb(accent::rgb565(0x800080))?;       // Custom; UNSUPPORTED on the loader of 2026-12-18
+a.set(accent::CUSTOM)?;                     // back to the saved custom color (s.custom)
+accent::parse_hex("#22CFE0");               // Some(0x22CFE0); rgb888 turns RGB565 back into hex
 accent::on_accent(s.rgb);                   // stock::BLACK or stock::WHITE for text on an accent fill
 ```
 
