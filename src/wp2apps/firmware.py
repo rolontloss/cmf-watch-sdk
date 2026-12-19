@@ -91,15 +91,27 @@ STOCK_BLE_READ = 0x100CC284
 # Watch 3 Pro jx402_08 1.0.1.77 (wp2-core wfguard.rs WP3): the stub goes at the end of app.bin
 WP3_STOCK_SHA256_PREFIX = "815a21fc80aa3941"
 WP3_STUB_OFFSET = 0x2BD280
-# stub and the copied view table (firmwares/fmc/wp3-stub/link.ld); the app partition's real size on WP3 is unmeasured
-WP3_STUB_MAX = 0x5000
+# stub, the copied view table and the copied widget registry (firmwares/fmc/wp3-stub/link.ld). The 3 Pro's fw0_sys
+# partition is 0x34B000 bytes as on the Watch Pro 2 (cmf.arnv.dev's NOR table: 0x24000..0x36F000, then a reserved
+# 0x64000), so 0x8DD80 bytes follow the stock app.bin; check_acth checks the whole image against NOR_APP_SIZE
+WP3_STUB_MAX = 0x10000
 WP3_STUB_HEADER = struct.Struct("<4sI5I")
 # header version 2 (firmwares/fmc/wp3-stub): the guard's hooks, the app list's List and Grid update handlers, the view proc
 # and the view name of the stub's view WP3_VIEW_ID
 WP3_STUB_HEADER_V2 = struct.Struct("<4sI9I")
 # version 3 adds the boot hook (StubRam) and the install channel's hook (firmwares/fmc/wp3-stub ble.rs)
 WP3_STUB_HEADER_V3 = struct.Struct("<4sI11I")
-WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3}
+# version 4 adds the app widget's wgt_reg entry (firmwares/fmc/wp3-stub card.rs): a copy of the stock registry with it
+# as WP3_WGT_ID, and the app page views WP3_PAGE_VIEWS with the view proc
+WP3_STUB_HEADER_V4 = struct.Struct("<4sI12I")
+WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3, 4: WP3_STUB_HEADER_V4}
+# model.rs wgt_reg, wgt_free_id, wgt_reg_literal, wgt_reg_bound: 24 stock entries, read only by the lookup
+# 0x1009498C (`cmp r0, #0x17` there, the table's literal at 0x1009499C), which only the card layout calls
+WP3_WGT_REG, WP3_WGT_COUNT = 0x1021BEA0, 24
+WP3_WGT_ID = WP3_WGT_COUNT
+WP3_WGT_LITERAL, WP3_WGT_BOUND = 0x1009499C, 0x1009498C
+# model.rs page_view_base, app_slots (cards.rs WP3)
+WP3_PAGE_VIEWS = range(0x151, 0x151 + 24)
 # ResFbHeap size in three literal slots (model.rs heap_literals); the stub's StubRam takes its top 4 KiB
 WP3_HEAP_LITERALS = (0x1019C654, 0x1019C700, 0x1019C76C)
 WP3_HEAP_OLD = 0x636B00
@@ -508,16 +520,21 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
     if magic != b"WP3S" or version not in WP3_HEADERS or len(stub) < WP3_HEADERS[version].size:
         raise ValueError("bad stub header")
     fields = WP3_HEADERS[version].unpack_from(stub)[2:]
+    widget = None
     if version == 1:
         code, view_name, hooks = fields, None, ()
     else:
-        code, view_name, hooks = fields[:8], fields[8], fields[9:]
+        code, view_name, hooks = fields[:8], fields[8], fields[9:11]
         code += hooks
+        if version >= 4:
+            widget = fields[11]
     base = APP_VBASE + WP3_STUB_OFFSET
     if not all(p & 1 and base <= p & ~1 < base + len(stub) for p in code):
         raise ValueError("bad stub header")
     if view_name is not None and not base <= view_name < base + len(stub):
         raise ValueError("bad stub header")
+    if widget is not None:
+        check_wp3_widget(stub, base, widget)
     if len(stub) > WP3_STUB_MAX:
         raise ValueError(f"stub takes {len(stub):#x} bytes; the limit is {WP3_STUB_MAX:#x}")
     if len(out) != WP3_STUB_OFFSET:
@@ -533,13 +550,24 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
     table = APP_VBASE + len(out)
     out += out[WP3_VIEW_TABLE - APP_VBASE:WP3_VIEW_TABLE_END - APP_VBASE]
     out += WP3_VIEW_RECORD.pack(view_name, view_proc, 0, WP3_VIEW_ID, 0x102, 466, 466)
+    if widget is not None:
+        for view_id in WP3_PAGE_VIEWS:
+            out += WP3_VIEW_RECORD.pack(view_name, view_proc, 0, view_id, 0x102, 466, 466)
+    view_end = APP_VBASE + len(out)
+    if widget is not None:
+        out += bytes(-len(out) % 4)
+        registry = APP_VBASE + len(out)
+        stock = out[WP3_WGT_REG - APP_VBASE:WP3_WGT_REG - APP_VBASE + 4 * WP3_WGT_COUNT]
+        out += stock + struct.pack("<I", widget)
+        put(out, WP3_WGT_LITERAL, struct.pack("<I", WP3_WGT_REG), struct.pack("<I", registry))
+        put(out, WP3_WGT_BOUND, struct.pack("<H", 0x2800 | WP3_WGT_COUNT - 1), struct.pack("<H", 0x2800 | WP3_WGT_ID))
     if len(out) - WP3_STUB_OFFSET > WP3_STUB_MAX:
         raise ValueError(f"stub and view table take {len(out) - WP3_STUB_OFFSET:#x} bytes; "
                          f"the limit is {WP3_STUB_MAX:#x}")
     for lit in WP3_VIEW_START_LITERALS:
         put(out, lit, struct.pack("<I", WP3_VIEW_TABLE), struct.pack("<I", table))
     for lit in WP3_VIEW_END_LITERALS:
-        put(out, lit, struct.pack("<I", WP3_VIEW_TABLE_END), struct.pack("<I", APP_VBASE + len(out)))
+        put(out, lit, struct.pack("<I", WP3_VIEW_TABLE_END), struct.pack("<I", view_end))
     for (slot, stock), hook in zip(WP3_APPLIST, applist):
         put(out, slot, struct.pack("<I", stock), struct.pack("<I", hook))
     put_guard(out, GUARD_WP3, guard)
@@ -549,6 +577,18 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
             put(out, lit, struct.pack("<I", WP3_HEAP_OLD), struct.pack("<I", WP3_HEAP_NEW))
         put(out, WP3_BOOT_CALL, thumb_bl(WP3_BOOT_CALL, WP3_STOCK_HEAP_INIT), thumb_bl(WP3_BOOT_CALL, boot & ~1))
         put(out, WP3_BLE_CALL, thumb_bl(WP3_BLE_CALL, WP3_STOCK_BLE_READ), thumb_bl(WP3_BLE_CALL, ble & ~1))
+
+
+def check_wp3_widget(stub: bytes, base: int, widget: int) -> None:
+    """The header's wgt_reg entry: inside the stub, id WP3_WGT_ID, a size class the stock size table has (0..4), and
+    the tap action and the five callbacks Thumb functions inside the stub (card.rs WgtReg)."""
+    if not (base <= widget and widget - base + 0x24 <= len(stub)) or widget % 4:
+        raise ValueError("bad stub header: widget entry outside the stub")
+    wid, size_class, _state, _scene, tap, *callbacks = struct.unpack_from("<BBHII5I", stub, widget - base)
+    if wid != WP3_WGT_ID or size_class > 4:
+        raise ValueError(f"bad stub header: widget id {wid:#x} class {size_class}")
+    if not all(p & 1 and base <= p & ~1 < base + len(stub) for p in [tap, *callbacks]):
+        raise ValueError("bad stub header: widget callback outside the stub")
 
 
 def add_label(out: bytearray, stock: bytes, name: str) -> str:

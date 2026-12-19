@@ -213,14 +213,19 @@ model! {
     // --- widget cards (1.10, 2.7)
     cards_store: u32 = Ram,
     cards_save: u32 = Func,
+    /// `cards_save(arg, 0)` as the phone's 0x906D set calls it after copying the list to `cards_store`
+    cards_save_arg: u32 = Val,
     /// ux2sys property of the card list settings
     cards_prop: u32 = Prop,
     cards_bytes: u32 = Size,
     wgt_reg: u32 = Rom,
-    /// a free wgt_reg id the stub's widget takes
+    /// the wgt_reg id the stub's widget takes: a free slot in the table, or (with `wgt_reg_literal`) one past its end
+    /// in the stub's relocated copy
     wgt_free_id: Option<u32> = Id,
     /// literal slot of `wgt_reg` in its only reader (relocation, 2.7)
     wgt_reg_literal: Option<u32> = Site,
+    /// that reader's `cmp r0, #last id` (16-bit), which the relocation raises to `wgt_free_id`
+    wgt_reg_bound: Option<u32> = Site,
 
     // --- app list (1.3, 2.6)
     /// list style's view-ops record: marker word 0xC18487B4, then layout, update
@@ -369,6 +374,10 @@ model! {
     font_sans: u32 = Rom,
     /// path string of font32M
     font_32m: u32 = Rom,
+    /// path strings of the stock weather widget's caption (font24L) and value (font24M) fonts. Pass the pointer itself
+    /// to `font_open_stock`: it adds the stock line spacing to font24M by pointer, not by text (docs/recon.md)
+    font_24l: u32 = Rom,
+    font_24m: u32 = Rom,
 
     // --- fs (1.6, 2.10)
     fs_find_mount: u32 = Func,
@@ -511,7 +520,7 @@ pub const WP2: Model = Model {
     // own: max u16 id of the 162 stock records
     stock_view_id_max: 0xED,
     menu_view: layout::VIEW_ID as u32,
-    page_view_base: cards::PAGE_VIEW as u32,
+    page_view_base: cards::WP2.page_view as u32,
     // stub 8's 16: views 0xF8..0x107 are taken by pages, 0x108 on is not checked against the stock table
     app_slots: 16,
     // mirrors wp2-loader main.rs (view proc messages)
@@ -561,13 +570,16 @@ pub const WP2: Model = Model {
 
     cards_store: stock::CARDS_STORE,
     cards_save: stock::CARDS_SAVE,
+    // mirrors wp2-stub ble.rs (recon "Widget cards": 0x906D set calls 0x100E05EC(0xE4, 0))
+    cards_save_arg: 0xE4,
     // cards.rs: ux2sys 0x2F
     cards_prop: 0x2F,
-    cards_bytes: cards::BYTES as u32,
-    // mirrors firmware.py WGT_REG, WGT_ID (= cards::APP_WIDGET)
+    cards_bytes: cards::WP2.bytes as u32,
+    // mirrors firmware.py WGT_REG, WGT_ID (= cards::WP2.app_widget)
     wgt_reg: 0x101E_FC88,
-    wgt_free_id: Some(cards::APP_WIDGET as u32),
+    wgt_free_id: Some(cards::WP2.app_widget as u32),
     wgt_reg_literal: None,
+    wgt_reg_bound: None,
 
     // own: marker 0xC18487B4 at 0x101EB15C, layout at +4 = firmware.py APPLIST_LAYOUT
     applist_list_ops: 0x101E_B15C,
@@ -704,6 +716,9 @@ pub const WP2: Model = Model {
     font_open_stock: stock::FONT_OPEN_STOCK,
     font_sans: stock::FONT_SANS32,
     font_32m: stock::FONT_32M,
+    // own (strings, one copy each)
+    font_24l: 0x1021_68B3,
+    font_24m: 0x1020_1D85,
 
     fs_find_mount: stock::FS_FIND_MOUNT,
     fs_open: stock::FS_OPEN,
@@ -863,9 +878,9 @@ pub const WP3: Model = Model {
     // (0x151..0x160), where no msgbox or wake id lives. Emulator M1: 0x147 opens from the app list, back returns
     // to it, nothing locks or unlocks 0x147 (cmf-wp3-loader-port m1-evidence)
     menu_view: 0x147,
-    page_view_base: 0x151,
-    // stub 20: 8 more slots on this model (no pages here, so no new view ids; the page range 0x151..0x168 stays
-    // above the wake-lock bound all the same). Storage: docs/recon.md "Watch 3 Pro: 24 app slots"
+    page_view_base: cards::WP3.page_view as u32,
+    // stub 20: 8 more slots on this model; their pages (stub 22) are 0x151..0x168, above the wake-lock bound.
+    // Storage: docs/recon.md "Watch 3 Pro: 24 app slots"
     app_slots: 24,
     // source: emu (gdb): breakpoints on view_send 0x101A132D, view_key 0x101A3E45 and a word-1 proc record: preload,
     // layout, delete, focus, defocus and key as on WP2 (goodbye_view's proc compares 2, 3, 4)
@@ -935,16 +950,20 @@ pub const WP3: Model = Model {
 
     // source: hunt
     cards_store: 0x3800_A404,
-    // source: map
+    // source: map + own (the 0x906D set at 0x100C8216: `movs r0, #0xe7; bl 0x100D9FC8` after copying 0x122 B there)
     cards_save: 0x100D_9FC9,
-    // source: kit property-ids
+    cards_save_arg: 0xE7,
+    // source: kit property-ids + own (CardList 0x100949DC reads 0x32, 0x122 B, into 0x3805E8E2)
     cards_prop: 0x32,
-    cards_bytes: 290,
+    cards_bytes: cards::WP3.bytes as u32,
     // source: hunt + own (24 dense entries)
     wgt_reg: 0x1021_BEA0,
-    // source: own (reader 0x1009498C `cmp r0, #0x17`: no free id)
-    wgt_free_id: None,
+    // source: plan (recon "Watch 3 Pro: widget cards"): the table is full (ids 0..0x17), so the stub's widget is 0x18
+    // in the copy the patch puts after the stub (= cards::WP3.app_widget)
+    wgt_free_id: Some(cards::WP3.app_widget as u32),
+    // source: own (the lookup 0x1009498C, called only by the card layout 0x10094C08)
     wgt_reg_literal: Some(0x1009_499C),
+    wgt_reg_bound: Some(0x1009_498C),
 
     // source: own (marker 0xC18487B4, then layout, update)
     applist_list_ops: 0x1021_5A60,
@@ -1120,6 +1139,9 @@ pub const WP3: Model = Model {
     font_sans: 0x1023_8A8D,
     // source: hunt + own (/NAND:B/font32M.font)
     font_32m: 0x1023_8A39,
+    // source: own (one copy each; font_open_stock 0x100D9150 compares 0x10264006 and adds 4 to its line height)
+    font_24l: 0x1026_3FF1,
+    font_24m: 0x1026_4006,
 
     // source: map + upstream (wfguard::WP3)
     fs_find_mount: 0x1011_5E89,
@@ -1326,7 +1348,10 @@ mod tests {
         assert!(WP3.page_view_base > 0x150);
         assert_eq!(stub_views(&WP2), [0xF0, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0x100, 0x101, 0x102,
             0x103, 0x104, 0x105, 0x106, 0x107]);
-        assert_eq!(cards::page_slot(WP2.page_view_base + 3), Some(3));
+        assert_eq!(cards::page_slot(&cards::WP2, WP2.page_view_base + 3), Some(3));
+        assert_eq!(cards::page_slot(&cards::WP3, WP3.page_view_base + 23), Some(23));
+        assert_eq!((cards::WP3.page_view as u32, cards::WP3.slots as u32), (WP3.page_view_base, WP3.app_slots));
+        assert_eq!((cards::WP2.page_view as u32, cards::WP2.slots as u32), (WP2.page_view_base, WP2.app_slots));
     }
 
     #[test]
@@ -1396,7 +1421,14 @@ mod tests {
         assert_eq!(WP3.applist_grid_count, WP3.applist_grid_cont.map(|c| c + 4));
         assert!(WP3.applist_always_shown + 3 == WP3.applist_entries);
         assert_eq!(WP2.applist_always_shown, WP2.applist_entries);
-        assert_eq!(WP3.wgt_free_id, None);
+        // the Watch 3 Pro's table is full: the stub's widget is one past it, in the patch's relocated copy
+        assert_eq!(WP3.wgt_free_id, Some(0x18));
+        assert!(WP3.wgt_reg_literal.is_some() && WP3.wgt_reg_bound.is_some());
+        assert_eq!((WP2.wgt_reg_literal, WP2.wgt_reg_bound), (None, None));
+        for m in MODELS {
+            assert_eq!(m.wgt_free_id, Some(cards::fmt(m).app_widget.into()), "{}", m.name);
+            assert_eq!(m.cards_bytes as usize, cards::fmt(m).bytes, "{}", m.name);
+        }
     }
 
     #[test]
@@ -1424,7 +1456,7 @@ mod tests {
         for name in ["motion_zero", "prop_gyro", "gyro_on", "gyro_wrist"] {
             assert_eq!(fields(&WP2)[name].1, Val::Unknown, "{name}");
         }
-        for name in ["lv_arc_get_value", "rtc_get_time", "wgt_free_id", "sport1_scene"] {
+        for name in ["lv_arc_get_value", "rtc_get_time", "sport1_scene"] {
             assert_eq!(f[name].1, Val::Unknown, "{name}");
         }
     }

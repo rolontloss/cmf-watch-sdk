@@ -50,7 +50,9 @@ pub mod view {
     pub const WAKE: u32 = 0x83;
     // the loader's wake lock: its view id
     pub const WAKE_ID: u32 = 0xF0;
-    pub use wp2_core::cards::page_slot;
+    pub fn page_slot(view_id: u32) -> Option<u8> {
+        wp2_core::cards::page_slot(&wp2_core::cards::WP2, view_id)
+    }
 }
 
 #[cfg(not(feature = "wp3"))]
@@ -94,8 +96,6 @@ mod wp3 {
     pub mod stock {
         use super::{opt, M};
         pub use wp2_core::stock::{LV_STYLE_ANIM_SPEED, LV_STYLE_BG_COLOR, LV_STYLE_BG_IMG_SRC, LV_STYLE_BG_OPA, LV_STYLE_PAD_BOTTOM, LV_STYLE_PAD_LEFT, LV_STYLE_RADIUS, LV_STYLE_TEXT_ALIGN, LV_STYLE_TEXT_COLOR, LV_STYLE_TEXT_FONT, LV_STYLE_TEXT_OPA, LV_STYLE_TRANSLATE_X, LV_STYLE_WIDTH};
-        pub const CARDS_SAVE: u32 = M.cards_save;
-        pub const CARDS_STORE: u32 = M.cards_store;
         pub const CMU_PWMCLK: u32 = opt(M.cmu_pwmclk); // not on this model: 0, callers check
         pub const FONT_32M: u32 = M.font_32m;
         pub const FONT_OPEN_STOCK: u32 = M.font_open_stock;
@@ -229,9 +229,9 @@ mod wp3 {
         // the menu view id, a free wake-lock id (model.rs menu_view)
         pub const WAKE_ID: u32 = M.menu_view;
 
-        /// App pages (views from `page_view_base`) need view-table records the M2 stub does not add yet (M3).
-        pub fn page_slot(_view_id: u32) -> Option<u8> {
-            None
+        /// App pages: views `page_view_base + slot`, view-table records the stub adds from stub 22 on
+        pub fn page_slot(view_id: u32) -> Option<u8> {
+            wp2_core::cards::page_slot(&wp2_core::cards::WP3, view_id)
         }
     }
 

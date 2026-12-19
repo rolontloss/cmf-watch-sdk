@@ -5,8 +5,11 @@
 // --model wp3` appends this at 0x102BD280, points the stock's calls and app-list update slots at the header's hooks
 // and adds a view-table record for the view (src/wp2apps/firmware.py, GUARD_WP3, WP3_APPLIST, add_stub_wp3). Version 3 adds the boot hook
 // (StubRam in the top 4 KiB of the ResFbHeap, which the patch shrinks by that much) and the install channel (ble.rs).
+// Version 4 (stub 22) adds the app widget (card.rs): the patch puts it into a copy of the widget registry and adds the
+// app page views `page_view_base + slot` with the same view proc as the menu view.
 mod applist;
 mod ble;
+mod card;
 mod fs;
 mod menu;
 
@@ -36,6 +39,8 @@ pub struct Header {
     boot: unsafe extern "C" fn(),
     /// version 3: replaces `bl read_payload` at `ble_call` (ble.rs)
     ble: unsafe extern "C" fn(),
+    /// version 4: the app widget's registry entry, id `model::WP3.wgt_free_id` (card.rs)
+    widget: &'static card::WgtReg,
 }
 
 unsafe impl Sync for Header {}
@@ -44,7 +49,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 3,
+    version: 4,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -56,6 +61,7 @@ pub static HEADER: Header = Header {
     view_name: &menu::NAME,
     boot: wp3_boot,
     ble: ble::wp3_ble_default,
+    widget: &card::WIDGET,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;
