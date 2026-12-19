@@ -421,6 +421,12 @@ can't be read back. So the stub answers its own release:
   (1.0.1.77): a row per app"). The Watch Pro 2 stub is unchanged.
 - Stub 20 (no ABI bump): the slot count is the model's: 24 on the Watch 3 Pro, still 16 on the Watch Pro 2 ("24 app
   slots on the Watch 3 Pro" below).
+- Stub 22 (no ABI bump; 21 is the upstream renumbering of stub 20): widget cards and app pages on the Watch 3 Pro
+  (`docs/recon.md`, "Watch 3 Pro (1.0.1.77): widget cards and app pages"). The WP3 stub header is version 4 and
+  carries the app widget's `wgt_reg` entry (id `0x18`, the Watch Pro 2's is `0x40`); its page views are
+  `0x151 + slot`. PUSH answers on that model as on the Watch Pro 2 (it answered NoApp, 7, for every slot before), for
+  slots `0..23`; `StubRam` grows by `push_more` (8 more PUSH clocks). The loader's long-press sheet offers "Add
+  widget" / "Add page" on a Watch 3 Pro only with stub 22 or later (`layout::STUB_WP3_CARDS`).
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
