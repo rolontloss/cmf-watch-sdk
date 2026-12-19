@@ -426,19 +426,22 @@ mod view {
 
     fn sheet(m: &mut Menu, row: usize) {
         let Some(entry) = m.entries.get(row).copied().flatten() else { return };
-        #[cfg(not(feature = "wp3"))] let cards = cards_now(); // no card list mapping on the Watch 3 Pro yet (M3)
         let mut b: [(&[u8], bool, usize); 4] = [(b"", false, 0); 4];
-        #[cfg_attr(feature = "wp3", allow(unused_mut))] let mut n = 0;
+        let mut n = 0;
         let at = |ask: u8| usize::from(ask) << 4 | row;
-        #[cfg(not(feature = "wp3"))] if entry.features & F_WIDGET != 0 {
-            let on = wp2_core::cards::has_widget(&cards, entry.slot);
-            b[n] = (if on { b"Remove widget" } else { b"Add widget" }, false, at(ASK_WIDGET));
-            n += 1;
-        }
-        #[cfg(not(feature = "wp3"))] if entry.features & F_PAGE != 0 {
-            let on = wp2_core::cards::has_page(&cards, entry.slot);
-            b[n] = (if on { b"Remove page" } else { b"Add page" }, false, at(ASK_PAGE));
-            n += 1;
+        if cards_here() {
+            let c = wp2_core::cards::stored(crate::plat::HEAP_MODEL);
+            let f = wp2_core::cards::fmt(crate::plat::HEAP_MODEL);
+            if entry.features & F_WIDGET != 0 {
+                let on = wp2_core::cards::has_widget(f, &c, entry.slot);
+                b[n] = (if on { b"Remove widget" } else { b"Add widget" }, false, at(ASK_WIDGET));
+                n += 1;
+            }
+            if entry.features & F_PAGE != 0 {
+                let on = wp2_core::cards::has_page(f, &c, entry.slot);
+                b[n] = (if on { b"Remove page" } else { b"Add page" }, false, at(ASK_PAGE));
+                n += 1;
+            }
         }
         b[n] = (b"Delete", true, at(ASK_DELETE));
         b[n + 1] = (b"Cancel", false, at(ASK_CLOSE));
@@ -451,16 +454,13 @@ mod view {
         (m.answer, m.asked) = ((data >> 4) as u8, data & 0xF);
     }
 
-    #[cfg(not(feature = "wp3"))] fn cards_now() -> wp2_core::cards::Cards {
-        unsafe { (crate::plat::stock::CARDS_STORE as *const wp2_core::cards::Cards).read_volatile() }
-    }
-
-    // as the phone's 0x906D set: the settings copy, then store + lay out the cards again
-    #[cfg(not(feature = "wp3"))] fn edit_cards(f: impl FnOnce(&mut wp2_core::cards::Cards)) {
-        let mut c = cards_now();
-        f(&mut c);
-        unsafe { (crate::plat::stock::CARDS_STORE as *mut wp2_core::cards::Cards).write_volatile(c) };
-        stock!(crate::plat::stock::CARDS_SAVE, fn(u32, u32) -> u32)(0xE4, 0);
+    // The stub draws app widgets and has page views: every Watch Pro 2 stub the loader runs on; on the Watch 3 Pro
+    // from stub 23 (an older one has no widget 0x18 and no views 0x151.., so a card for them would show nothing)
+    fn cards_here() -> bool {
+        #[cfg(not(feature = "wp3"))]
+        return true;
+        #[cfg(feature = "wp3")]
+        return crate::plat::stub_ram().version() >= wp2_core::layout::STUB_WP3_CARDS;
     }
 
     // timer: the sheet's answer. Widget / page = the card list; delete = the stub's DELETE (package and data files)
@@ -472,17 +472,17 @@ mod view {
         }
         menu::lv::close_confirm();
         let Some(entry) = m.entries.get(m.asked).copied().flatten() else { return };
-        use crate::plat::fs; use wp2_core::layout; #[cfg(not(feature = "wp3"))] use wp2_core::cards;
+        use crate::plat::fs; use wp2_core::{cards, layout};
+        let model = crate::plat::HEAP_MODEL;
         match answer {
             // ponytail: a full list (8 cards) just leaves it as it is
-            #[cfg(not(feature = "wp3"))] ASK_WIDGET => return edit_cards(|c| drop(cards::toggle_widget(c, entry.slot))),
-            #[cfg(not(feature = "wp3"))] ASK_PAGE => return edit_cards(|c| drop(cards::toggle_page(c, entry.slot))),
+            ASK_WIDGET if cards_here() => return cards::edit(model, |f, c| cards::toggle_widget(f, c, entry.slot).is_ok()),
+            ASK_PAGE if cards_here() => return cards::edit(model, |f, c| cards::toggle_page(f, c, entry.slot).is_ok()),
             ASK_DELETE => {}
             _ => return,
         }
-        #[cfg(not(feature = "wp3"))] let c = cards_now();
-        #[cfg(not(feature = "wp3"))] if cards::has_widget(&c, entry.slot) || cards::has_page(&c, entry.slot) {
-            edit_cards(|c| cards::forget(c, entry.slot));
+        if cards_here() {
+            cards::edit(model, |f, c| cards::forget(f, c, entry.slot));
         }
         fs::unlink(&layout::slot_path(entry.slot, false));
         fs::unlink(&layout::data_path(entry.slot, false));

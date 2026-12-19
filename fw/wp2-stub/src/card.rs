@@ -5,7 +5,7 @@
 // slot N - 1 with its widget record (docs/app-guide.md, "Widget").
 use core::mem::transmute;
 use core::ptr::null_mut;
-use wp2_core::cards::{prune, Cards, BYTES as CARDS_BYTES};
+use wp2_core::cards::{self, prune, Cards};
 use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
 use wp2_core::layout::{slot_path, stub_ram, widget_path, WIDGET_REC, WIDGET_TITLE};
@@ -63,7 +63,7 @@ const FONT_PATH: &[u8] = b"/NAND:A/font32M.font\0";
 /// stock widget 97's caption and value fonts (font24M has `º`, not `°`: `columns`). The value's is the stock's own
 /// string "/NAND:A/font24M.font": STOCK_FONT_OPEN knows the fonts it adjusts by pointer, a copy gets no adjustment
 const CAPTION_FONT: &[u8] = b"/NAND:A/font24L.font\0";
-const VALUE_FONT: *const u8 = 0x1020_1D85 as *const u8;
+const VALUE_FONT: *const u8 = wp2_core::model::WP2.font_24m as *const u8;
 const TEXT: &[u8] = b"Apps\0";
 const PAD: i32 = (H - ICON as i32) / 2;
 
@@ -362,9 +362,9 @@ extern "C" fn reload(_ctx: *mut Ctx, _arg: u32) -> i32 {
 /// neither draws a stock placeholder nor stops at a page it cannot open (docs/recon.md "Cinder: deleted stock apps").
 pub extern "C" fn wp2_cards_read(prop: u32, buf: *mut u8, len: u32) -> i32 {
     let rc = stock!(PROP_READ, fn(u32, *mut u8, u32) -> i32)(prop, buf, len);
-    if len as usize == CARDS_BYTES {
+    if len as usize == cards::WP2.bytes {
         let cards = unsafe { &mut *(buf as *mut Cards) };
-        prune(cards, |id| !stock!(WGT_FIND, fn(u32) -> *const u8)(id.into()).is_null(), |view| {
+        prune(&cards::WP2, cards, |id| !stock!(WGT_FIND, fn(u32) -> *const u8)(id.into()).is_null(), |view| {
             // a deleted view keeps its entry with gone_view as the proc (view table entry +4)
             let e = stock!(VIEW_FIND, fn(u32) -> *const u32)(view.into());
             !e.is_null() && unsafe { e.add(1).read() } as usize != crate::view::wp2_gone_view as usize

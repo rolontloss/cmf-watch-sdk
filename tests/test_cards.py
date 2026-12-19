@@ -49,6 +49,25 @@ class CardsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cards.encode_card(View(0))
 
+    def test_wp3_params_are_u16(self):
+        c = Cards(False, (Widgets(((cards.WP3.app_widget, 0), (0x18, 0x105))), View(0x151)))
+        wire = cards.encode_set(c, cards.WP3)
+        self.assertEqual(wire, bytes.fromhex("0100020102180000180501025101"))
+        self.assertEqual(cards.decode(b"\x01" + wire[1:], cards.WP3), c)
+        with self.assertRaises(ValueError):
+            cards.encode_card(Widgets(((0x18, 0x100),)))  # a u8 on the Watch Pro 2
+        stock = bytes.fromhex("010004" "032100" "031900" "02f000" "0102" "0c0000" "180100")
+        got = cards.decode(stock, cards.WP3)
+        self.assertEqual(got.cards[:2], (cards.Mapped(0x21), cards.Mapped(0x19)))
+        self.assertEqual(got.cards[3], Widgets(((0x0C, 0), (0x18, 1))))
+        self.assertEqual(cards.encode_set(got, cards.WP3)[1:], stock[1:])
+        with self.assertRaises(ValueError):
+            cards.decode(stock, cards.WP2)  # no type 3 on the Watch Pro 2
+        self.assertEqual(cards.parse_card("mapped:0x21"), cards.Mapped(0x21))
+        added = cards.with_apps(Cards(False, ()), cards.WP3)
+        self.assertEqual(added.cards, (Widgets(((0x18, 0),)),))
+        self.assertIs(cards.with_apps(added, cards.WP3), added)
+
     def test_with_apps(self):
         base = Cards(False, (View(0xB2),))
         added = cards.with_apps(base)

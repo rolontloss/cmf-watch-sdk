@@ -168,6 +168,15 @@ pub extern "C" fn save(data: *const u8, len: usize) -> i32 {
 // ponytail: no tmp + rename as in save(); a cut write shows the package name until the next one (the stub checks)
 pub fn save_widget(rec: &[u8]) -> i32 {
     let Some(slot) = slot() else { return E_IO };
+    let rc = write_widget(slot, rec);
+    // written or gone: a card left alive behind the face redraws (stub 23, layout.rs `widget_generation`). An
+    // older stub never reads the word, and it lies inside STUB_RAM_SIZE either way
+    let ram = stub_ram();
+    ram.widget_generation = ram.widget_generation.wrapping_add(1);
+    rc
+}
+
+fn write_widget(slot: u8, rec: &[u8]) -> i32 {
     let mut file: fs::File = [0; 0x2C];
     let path = wp2_core::layout::widget_path(slot);
     fs::unlink(&path);

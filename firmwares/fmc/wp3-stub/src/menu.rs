@@ -1,4 +1,5 @@
-// The stub's own view (`model::WP3.menu_view`, 0x147). On PRELOAD it loads the loader package (slot L) from NAND
+// The stub's own views: the menu (`model::WP3.menu_view`, 0x147) and, from stub 23, the app pages
+// (`page_view_base + slot`, the loader starts that app at LAYOUT). On PRELOAD it loads the loader package (slot L) from NAND
 // into a RES block, relocates it and hands it every message from then on, as the WP2 stub's view.rs does (the loader
 // draws the installed-apps menu and runs apps). Without a loader that loads (none installed, another model's, out of
 // memory) the view stays the placeholder below: a titled "Apps" screen with a line saying why.
@@ -84,12 +85,21 @@ pub extern "C" fn wp3_view_proc(view_id: u32, msg: u32, data: *mut u8) -> i32 {
     if msg == FOCUS || msg == DEFOCUS {
         ram.loader_focus = (msg == FOCUS) as u8;
     }
-    if msg == FOCUS && ram.reload != 0 && ram.loader_state == LOADED && ram.running_slot == 0xFF {
-        // a new loader landed while this one was loaded (an install begun before the menu opened, ble.rs `end`): load
-        // it as a PRELOAD would, but never under a running app (that waits for a FOCUS after the app ends)
+    let page = wp2_core::cards::page_slot(&wp2_core::cards::WP3, view_id).is_some();
+    if msg == FOCUS && ram.reload != 0 && ram.loader_state == LOADED && (ram.running_slot == 0xFF || page) {
+        // a new loader landed while this one was loaded (an install begun before the menu opened, or into a page behind
+        // the face, ble.rs `end`): load it as a PRELOAD would. Never under an app of the menu view (that waits for a
+        // FOCUS after the app ends); a page's app starts again from the new files, as on the Watch Pro 2
         if wp3_view_proc(view_id, PRELOAD, null_mut()) < 0 {
             return REFUSE;
         }
+    }
+    if msg == LAYOUT && ram.loader_state == 0 {
+        // the card pager can lay a page out again after its DELETE without a PRELOAD (emulator, 2026-12-19: msgs
+        // 2 3 8 4 then 3 8 7 for view 0x151; the placeholder said "No loader installed"). Load as a PRELOAD would;
+        // its preload posts a fresh LAYOUT (`view_layout`), which builds the screen and starts the page's app
+        wp3_view_proc(view_id, PRELOAD, null_mut());
+        return 0;
     }
     if msg == PRELOAD {
         ram.reload = 0;

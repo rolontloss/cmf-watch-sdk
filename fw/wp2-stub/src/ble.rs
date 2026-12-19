@@ -13,9 +13,10 @@ use wp2_core::widget::{trailer_head, trailer_len, TRAILER_HEAD};
 use wp2_core::proto::{parse, push_wait, Request, Status, ANY_SLOT, DELETE, EVENT, INFO, MAX_DATA, PUSH, PUSH_WIDGET};
 use wp2_core::aes;
 use wp2_core::emoji;
-use wp2_core::cards::{page_slot, APP_WIDGET, PAGE_VIEW};
+use wp2_core::cards::{self, page_slot};
+use wp2_core::model::WP2;
 use wp2_core::stock::{
-    APP_SECRET, AUTHKEY, CARDS_SAVE, CARDS_STORE, KV_GET, OS_SLEEP, SESSION_KEY, STREAM_SPACE, SYS_CLOCK_TICK_GET,
+    APP_SECRET, AUTHKEY, KV_GET, OS_SLEEP, SESSION_KEY, STREAM_SPACE, SYS_CLOCK_TICK_GET,
     WEWEAR_CTX,
 };
 
@@ -171,7 +172,7 @@ fn busy(ram: &StubRam, slot: u8) -> bool {
 // from RES heap copies, not from the files, so an install may replace them; `end` marks the page for a reload on
 // its next FOCUS (view.rs). The menu (0xF0) or a page in view stays BUSY: that is an app in the foreground.
 fn behind_face(ram: &StubRam) -> bool {
-    ram.loader_active != 0 && page_slot(u32::from(ram.loader_view)).is_some() && ram.loader_focus == 0
+    ram.loader_active != 0 && page_slot(&cards::WP2, u32::from(ram.loader_view)).is_some() && ram.loader_focus == 0
 }
 
 fn status(out: &mut [u8], s: Status) -> usize {
@@ -216,7 +217,7 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             } else if fs::unlink(&slot_path(slot, false)) < 0 {
                 Status::Io
             } else {
-                forget(slot);
+                cards::edit(&WP2, |f, c| cards::forget(f, c, slot));
                 drop_data(slot);
                 Status::Ok
             };
@@ -242,57 +243,6 @@ fn msg(ram: &mut StubRam, slot: u8, data: &[u8]) -> Status {
         Status::Full
     } else {
         Status::Ok
-    }
-}
-
-// Stub 7: the app's widget (0x40 / slot + 1) and page (view 0xF8 + slot) leave the cards, stored as the phone's 0x906D
-// set does (same BLE thread). Same result as wp2_core::cards::forget, which does not fit in the stub's 0x3000 bytes
-// (unrolled loops, bounds-check formatting): plain loops over the 8 × 12-byte entries in place.
-#[inline(never)]
-fn forget(slot: u8) {
-    let c = CARDS_STORE as *mut u8;
-    let mut changed = false;
-    let mut i = 0;
-    while i < 96 {
-        let e = unsafe { c.add(i) };
-        let drop = match unsafe { *e } {
-            1 => unsafe {
-                let mut n = usize::from(*e.add(2)).min(4);
-                let mut k = 0;
-                while k < n {
-                    let p = e.add(3 + 2 * k);
-                    if *p == APP_WIDGET && *p.add(1) == slot + 1 {
-                        n -= 1;
-                        shift(p, 2 * (n - k) + 2, 2);
-                        changed = true;
-                    } else {
-                        k += 1;
-                    }
-                }
-                *e.add(2) = n as u8;
-                n == 0
-            },
-            2 => unsafe { u16::from_le_bytes([*e.add(2), *e.add(3)]) == PAGE_VIEW + u16::from(slot) },
-            _ => break,
-        };
-        if drop {
-            unsafe { shift(e, 96 - i, 12) };
-            changed = true;
-        } else {
-            i += 12;
-        }
-    }
-    if changed {
-        let save: extern "C" fn(u32, u32) -> u32 = unsafe { transmute(CARDS_SAVE as usize) };
-        save(0xE4, 0);
-    }
-}
-
-// drops `by` bytes at `p` from the `len` bytes there; the freed tail becomes zero
-#[inline(never)]
-unsafe fn shift(p: *mut u8, len: usize, by: usize) {
-    for j in 0..len {
-        unsafe { *p.add(j) = if j + by < len { *p.add(j + by) } else { 0 } };
     }
 }
 
@@ -323,7 +273,7 @@ fn push(ram: &mut StubRam, slot: u8, kind: u8, data: &[u8], out: &mut [u8; MAX_R
     }
     let tick: extern "C" fn() -> u64 = unsafe { transmute(SYS_CLOCK_TICK_GET as usize) };
     let now = tick() as u32;
-    let at = &mut ram.push_at[usize::from(slot)][usize::from(kind)];
+    let at = ram.push_clock(slot, kind);
     let wait = push_wait(*at, now);
     if wait > 0 {
         out[0] = Status::Later as u8;
