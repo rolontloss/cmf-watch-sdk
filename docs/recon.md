@@ -1244,3 +1244,66 @@ is deleted.
 | Loader menu (FMC) | the menu and the app's frame are on one LVGL display: on a tap on a row the app starts, its frame (image, or the LVGL root it makes) stays hidden until `app::READY` (its first `show()` or its first wait for an event: ABI calls are synchronous, so an LVGL app's tree is built by then; at most 400 ms), then it slides in from x = W with radius circle + `clip_corner`, the menu container behind it at `(x − W) / 4` (`fw/wp2-loader/src/swipe.rs` `open`). A touch meanwhile is eaten and puts the frame home at once | high (emulator) |
 | Cinder list → view 240 | the stub's slide waits for `StubRam.open_ready`, which the loader sets once its first screen is up (the app's first frame, or the menu, the sheet or an error); the app's frame is in the view before it moves | high (emulator) |
 | Not checked | a real watch: two live views for the 200 ms (memory, the corner copy per step), the screen going off mid-slide (the slide is timed, so it lands at its end on the next tick; not run), stock views whose presenter fills in later than 48 ms (they slide in with what they had) | — |
+
+## Background motion (stub 20, loader; docs/abi-1.4.md "Background fall watch")
+
+Capstone on both stock `app.bin`s, the emulator with `QEMU_WP2_LIVE_SENSORS=1`, `tests/test_model_stock.py` (checks
+every address below against the stock image). Addresses are for JX402 `1.0.0.73` (Watch Pro 2) and jx402_08
+`1.0.1.77` (Watch 3 Pro) only. The question: where does the stock read the accelerometer all day, and can a stub hook
+tap it with the stub's last bytes (the Watch 3 Pro stub and view table were `0x4F24` of `0x5000` with #73)?
+
+| Item | Watch Pro 2 `1.0.0.73` | Watch 3 Pro `1.0.1.77` |
+|---|---|---|
+| The all-day reader | sensor_service's batch loop: for each batch the driver signals, `bl motion_consume` with r0 = sensor index (0 = accelerometer), r1 = a copy of the batch descriptor ("Motion" above) | same loop |
+| Hook site (`model::motion_call`) | `0x10196B2E` → `0x1004D4B8` | `0x101ADBB6` → `0x10200E68` |
+| `send_async(service name, msg)` | `0x101464B5`, 1 = queued (a failed queue put calls the stock's fatal handler `0x100F6D84` itself) | `0x1015292D` |
+| `"ui_service"` | `0x101FD8D0` | `0x102ADCD9` |
+| Wake a dark panel (`key_to_main(0x20000036)`, raise to wake's key) | `0x10148A9D` | `0x10155011` |
+| `screen_awake()` | `0x101494B5` | `0x10155BD5` |
+| Open the loader view | `view_open` `0x101898BD`, view `0xF0` | `0x1019DEB1`, view `0x147` |
+| Accelerometer zeros | none | `0x2FF9C16C` |
+
+Why not the loader: it is not resident (its view's code runs while the view is open), and nothing else of ours runs
+with no app open. Why not the stub: the Watch 3 Pro stub had `0xDC` bytes left; a detector needs kilobytes. So the stub
+holds only the hook (`fw/wp2-stub/src/motion.rs`, `firmwares/fmc/wp3-stub` `wp3_motion`: `push {r0-r4, lr}`, load
+`StubRam.resident`, `blx` it if non-zero, `pop`, then the stock consumer) and the boot load of `R.pkg`; the detector
+lives in a relocatable package (kind 2, "resident", `fw/wp2-resident`, at most 8 KiB) the loader writes and the stub
+loads into a RES block.
+
+The resident's work: on sensor_service's thread, copy the batch (index 0 only), convert it as `motion::payload` does,
+run `wp2_core::fall::Detector` over the samples; on a fall post one 0x14-byte message (type `0x7E`) to ui_service,
+whose callback runs on the UI thread: `StubRam.fall_slot`, `fall`, `falls += 1`; `key_to_main(0x20000036)` if
+`screen_awake() == 0`; with the loader view closed, `StubRam.launch = slot | 0x80` and `view_open(menu, 0)`. A minute
+of quiet follows a fall. Nothing in the resident calls the file system, allocates or blocks.
+
+StubRam (layout version 20): `resident` u32 at `0xC28` (entry | 1, 0 = off), `resident_block` `0xC2C`, `fall` u8
+`0xC30`, `fall_slot` `0xC31`, `falls` u32 `0xC34`.
+
+| Measure | Watch Pro 2 | Watch 3 Pro |
+|---|---|---|
+| Stub growth | 25306 → 25546 B (+240) | 13856 → 14064 B (+208; `0x4F24` + `0xD0` = `0x4FF4` of `0x5000` with #73) |
+| Resident (package) | 4917 B (code 4777 B) | 4929 B (code 4789 B) |
+| RAM | one RES block of the image size while on (about 4.8 KiB), plus the stub's 16 bytes of StubRam | same |
+| Loader | +6704 B (it carries the resident) | +7032 B |
+| CPU while off | one load and one compare per batch | same |
+| CPU while on | 5324-5421 instructions per batch (gdb `stepi` from the resident's entry to its return, 5 batches of walking motion), about 26,000 a second at the stock's batch rate | not measured (the same code with the 12-byte samples and the zeros) |
+
+Emulator proofs (2026-12-18, wp2-stock and wp3-stock with live sensors, a fake FMC Companion on Netsim): the switch
+loads the resident (`StubRam.resident` = block | 1); 5.5 minutes of walking, sitting and clapping never trigger; a
+fall on the watch face, and inside another loader app, opens Fall alert, buzzes and asks; no answer posts the v1
+`fall` message; switch off unloads it. On the Watch Pro 2 a fall on a dark panel lights it and asks, with the fake
+phone's BLE session connected (the watch stays in S1). On the Watch 3 Pro a fall on a face dark in S1 opened Fall alert
+and buzzed too; there the stock's own raise to wake (`algo_run-[raise_to_wake]-up`, the hanging pose then the floor)
+lit the panel in the same moment, so the resident's own wake was not seen apart from it.
+
+**Deep sleep.** With the panel dark and no BLE traffic the stock goes on to S2 and S3BT (`Enter S3BT`, "deep sleep").
+In the emulator nothing runs there until a touch or the crown (`sys_s3_wksrc:5`): sensor_service delivers no batch,
+and a fall on that dark face was not seen (control run: `falls` stayed 0, with the watch on and off). The `a` input
+raises no wake, so the emulator cannot show what a real watch does. A real watch counts steps and raises to wake with
+the screen off, so the accelerometer is read somehow in S3; whether that goes through sensor_service's loop (and so
+through the hook, perhaps late, as a drained FIFO) is the main open question. If it does not, the fallback is a
+system wake lock (type 0, as the stock's own heart-rate measurement takes, "Heart rate" above) while the watch is on:
+the watch then stays in S1 with the screen off, at a battery cost that has to be measured.
+
+Not checked: a real watch. Above all whether sensor_service still gets batches in the watch's deep sleep (S2/S3, not
+modelled by the emulator), the real battery cost, and the thresholds on a real fall.
