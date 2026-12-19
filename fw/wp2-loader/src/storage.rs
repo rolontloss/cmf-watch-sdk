@@ -62,7 +62,7 @@ fn refresh() -> Result<[u32; 8], i32> {
     }
     let (total, free) = storage::capacity(&raw)?;
     let (mut packages, mut data, mut widgets, mut slots) = (0u32, 0u32, 0u32, 0u32);
-    for slot in 0..crate::plat::stub_ram().slots() {
+    for slot in 0..crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL) {
         let n = size(mp, &layout::slot_path(slot, false))?;
         slots += (n > 0) as u32;
         packages = packages.checked_add(n).ok_or(-75)?;
@@ -295,7 +295,7 @@ pub fn execute(buf: &mut [u8]) -> i32 {
         match op {
             0 if i == 0 => {
                 out[..2].copy_from_slice(&(storage::VERSION as u16).to_le_bytes());
-                out[2] = crate::plat::stub_ram().slots();
+                out[2] = crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL);
                 out[3] = storage::MAX_PARTITIONS as u8;
                 out[4..6].copy_from_slice(&(FILE_MAX as u16).to_le_bytes());
                 out[6..8].copy_from_slice(&(DIR_MAX as u16).to_le_bytes());
@@ -322,7 +322,7 @@ pub fn execute(buf: &mut [u8]) -> i32 {
                 put(out, 12, storage::partition(t, i, 1)?);
                 put(out, 16, storage::partition(t, i, 2)?);
             }
-            4 if i < (crate::plat::stub_ram().slots() as usize) => {
+            4 if i < (crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL) as usize) => {
                 let a = read_app(i as u8);
                 out[0] = a.valid as u8;
                 out[1] = a.icon as u8;

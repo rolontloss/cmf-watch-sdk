@@ -301,7 +301,17 @@ def abi_minor(image: bytes, elf: bytes) -> int:
 
 
 ORDER_MAGIC = b"WP2ORDER"
-ORDER_MAX = 16
+# the table has a field per app slot of the loader's model (wp2-core order.rs): 16 in every loader before stub 22 and
+# on the Watch Pro 2; 24 in a Watch 3 Pro loader from stub 22, whose table ORDER_END follows
+ORDER_SHORT = 16
+ORDER_LONG = 24
+ORDER_END = b"ORDEREND"
+
+
+def order_max(image: bytes, at: int) -> int:
+    """Fields of the order table that starts at `at` (right after ORDER_MAGIC)."""
+    end = at + 24 * ORDER_LONG
+    return ORDER_LONG if image[end:end + len(ORDER_END)] == ORDER_END else ORDER_SHORT
 
 
 def set_order(data: bytes, names: Sequence[str]) -> bytes:
@@ -309,12 +319,13 @@ def set_order(data: bytes, names: Sequence[str]) -> bytes:
     pkg = parse(data)
     if pkg.kind != KIND_LOADER:
         raise ValueError("the app order goes into the loader package")
-    if len(names) > ORDER_MAX:
-        raise ValueError(f"at most {ORDER_MAX} names, got {len(names)}")
     at = pkg.image.find(ORDER_MAGIC) + len(ORDER_MAGIC)
     if at < len(ORDER_MAGIC) or pkg.image.count(ORDER_MAGIC) != 1:
         raise ValueError("loader has no single WP2ORDER table (loader older than the app order?)")
-    end = at + 24 * ORDER_MAX
+    limit = order_max(pkg.image, at)
+    if len(names) > limit:
+        raise ValueError(f"at most {limit} names for this loader, got {len(names)}")
+    end = at + 24 * limit
     if end > len(pkg.image) or any(at - 3 <= r < end for r in pkg.relocs):
         raise ValueError("WP2ORDER table is cut short or relocated")
     table = b""
@@ -323,6 +334,6 @@ def set_order(data: bytes, names: Sequence[str]) -> bytes:
         if not 1 <= len(encoded) <= NAME_BYTES:
             raise ValueError(f"name {name!r} must be 1..{NAME_BYTES} UTF-8 bytes")
         table += encoded.ljust(24, b"\0")
-    image = pkg.image[:at] + table.ljust(24 * ORDER_MAX, b"\0") + pkg.image[end:]
+    image = pkg.image[:at] + table.ljust(24 * limit, b"\0") + pkg.image[end:]
     return pack(image, name=pkg.name, version=pkg.version, entry=pkg.entry, kind=pkg.kind, relocs=pkg.relocs,
                 abi_minor=pkg.abi_minor, model=pkg.model)

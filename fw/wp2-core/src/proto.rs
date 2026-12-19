@@ -1,5 +1,5 @@
 use crate::chan::MSG_MAX;
-use crate::layout::{EMOJI_SLOT, LOADER_SLOT, SHELL_SLOT, SLOTS, STUB_SLOT, WASM_SLOT};
+use crate::layout::{EMOJI_SLOT, LOADER_SLOT, SHELL_SLOT, STUB_SLOT, WASM_SLOT};
 
 pub const MAX_DATA: usize = 128;
 pub const INFO: u16 = 0x90A0;
@@ -50,13 +50,13 @@ pub enum Request<'a> {
     Push { slot: u8, kind: u8, data: &'a [u8] },
 }
 
-fn slot(raw: u8) -> Result<u8, Status> {
-    if raw < SLOTS || raw == LOADER_SLOT { Ok(raw) } else { Err(Status::BadRequest) }
+fn slot(raw: u8, slots: u8) -> Result<u8, Status> {
+    if raw < slots || raw == LOADER_SLOT { Ok(raw) } else { Err(Status::BadRequest) }
 }
 
 // stub 15: BEGIN and DELETE also take the emoji pack's slot; INFO does not (it has no package header)
-fn install_slot(raw: u8) -> Result<u8, Status> {
-    if raw == EMOJI_SLOT { Ok(raw) } else { slot(raw) }
+fn install_slot(raw: u8, slots: u8) -> Result<u8, Status> {
+    if raw == EMOJI_SLOT { Ok(raw) } else { slot(raw, slots) }
 }
 
 fn word(raw: &[u8], off: usize) -> u32 {
@@ -69,22 +69,24 @@ fn figos_slot(raw: u8, shell: bool) -> bool {
     cfg!(feature = "figos") && (raw == WASM_SLOT || shell && raw == SHELL_SLOT)
 }
 
-pub fn parse(c2: u16, payload: &[u8]) -> Result<Request<'_>, Status> {
+/// A host request; `slots` is the stub's app slot count (its model's, layout::StubRam::slots), app slots past it are
+/// BadRequest.
+pub fn parse(c2: u16, payload: &[u8], slots: u8) -> Result<Request<'_>, Status> {
     match (c2, payload.len()) {
         (INFO, 1) if payload[0] == STUB_SLOT => Ok(Request::StubVersion),
         (INFO, 1) if figos_slot(payload[0], true) => Ok(Request::Info(payload[0])),
         (BEGIN, 9) if figos_slot(payload[0], false) => Ok(Request::Begin { slot: payload[0], size: word(payload, 1), crc: word(payload, 5) }),
         (DELETE, 1) if figos_slot(payload[0], false) => Ok(Request::Delete(payload[0])),
-        (INFO, 1) => Ok(Request::Info(slot(payload[0])?)),
-        (BEGIN, 9) => Ok(Request::Begin { slot: install_slot(payload[0])?, size: word(payload, 1), crc: word(payload, 5) }),
+        (INFO, 1) => Ok(Request::Info(slot(payload[0], slots)?)),
+        (BEGIN, 9) => Ok(Request::Begin { slot: install_slot(payload[0], slots)?, size: word(payload, 1), crc: word(payload, 5) }),
         (DATA, 5..=0x84) => Ok(Request::Data { offset: word(payload, 0), bytes: &payload[4..] }),
         // the stock decrypt helper returns NULL for an empty plaintext, so END carries one dummy byte
         (END, 1) => Ok(Request::End),
-        (DELETE, 1) => Ok(Request::Delete(install_slot(payload[0])?)),
+        (DELETE, 1) => Ok(Request::Delete(install_slot(payload[0], slots)?)),
         (PING, 1) => Ok(Request::Ping),
         // empty data removes the record; a widget record is the whole file: v1 (64 B) or, stub 10, a well-formed v2
         // (up to 128 B; an icon the package lacks is left out when the card is drawn); a blob up to MSG_MAX
-        (PUSH, n) if n >= 2 && payload[0] < SLOTS => match (payload[1], n - 2) {
+        (PUSH, n) if n >= 2 && payload[0] < slots => match (payload[1], n - 2) {
             (PUSH_WIDGET, 0) | (PUSH_BLOB, 0..=MSG_MAX) => {
                 Ok(Request::Push { slot: payload[0], kind: payload[1], data: &payload[2..] })
             }
@@ -93,7 +95,7 @@ pub fn parse(c2: u16, payload: &[u8]) -> Result<Request<'_>, Status> {
             }
             _ => Err(Status::BadRequest),
         },
-        (MSG, n) if (2..=1 + MSG_MAX).contains(&n) && (payload[0] < SLOTS || payload[0] == ANY_SLOT) => Ok(Request::Msg { slot: payload[0], data: &payload[1..] }),
+        (MSG, n) if (2..=1 + MSG_MAX).contains(&n) && (payload[0] < slots || payload[0] == ANY_SLOT) => Ok(Request::Msg { slot: payload[0], data: &payload[1..] }),
         _ => Err(Status::BadRequest),
     }
 }
@@ -106,6 +108,29 @@ pub fn push_wait(last: u32, now: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the Watch Pro 2's 16 slots (every stub from 8 on that model)
+    fn parse(c2: u16, payload: &[u8]) -> Result<Request<'_>, Status> {
+        super::parse(c2, payload, 16)
+    }
+
+    #[test]
+    fn slots_past_the_stubs_count_are_refused() {
+        let begin = |s: u8, n: u8| super::parse(BEGIN, &[s, 0, 0, 0, 0, 0, 0, 0, 0], n).map(|r| matches!(r, Request::Begin { .. }));
+        assert_eq!(begin(16, 16), Err(Status::BadRequest));
+        assert_eq!(begin(16, 24), Ok(true));
+        assert_eq!(begin(23, 24), Ok(true));
+        assert_eq!(begin(24, 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(INFO, &[23], 24), Ok(Request::Info(23)));
+        assert_eq!(super::parse(DELETE, &[23], 24), Ok(Request::Delete(23)));
+        assert_eq!(super::parse(DELETE, &[23], 16), Err(Status::BadRequest));
+        assert!(matches!(super::parse(MSG, &[23, 1], 24), Ok(Request::Msg { slot: 23, .. })));
+        assert_eq!(super::parse(MSG, &[24, 1], 24), Err(Status::BadRequest));
+        // the reserved slots keep their meaning whatever the count
+        assert_eq!(super::parse(INFO, &[STUB_SLOT], 24), Ok(Request::StubVersion));
+        assert_eq!(super::parse(DELETE, &[EMOJI_SLOT], 24), Ok(Request::Delete(EMOJI_SLOT)));
+        assert_eq!(super::parse(DELETE, &[LOADER_SLOT], 24), Ok(Request::Delete(LOADER_SLOT)));
+    }
 
     #[test]
     fn rejects_malformed() {
