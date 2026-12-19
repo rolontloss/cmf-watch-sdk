@@ -959,8 +959,8 @@ mod tests {
     fn installed_icon_validation() {
         assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[15, 96])]), Ok(()));
         assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[0, 64])]), Ok(()));
-        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[23, 96])]), Ok(()), "a Watch 3 Pro slot (SLOTS_MAX)");
-        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[24, 96])]), Err(Error::BadValue));
+        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[33, 96])]), Ok(()), "a Watch 3 Pro slot (SLOTS_MAX)");
+        assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[34, 96])]), Err(Error::BadValue));
         assert_eq!(check(&[create(1, 0, 0), r(0x1A, 1, &[0, 65])]), Err(Error::BadValue));
         assert_eq!(check(&[create(1, 1, 0), r(0x1A, 1, &[0, 96])]), Err(Error::BadClass));
         assert_eq!(check(&[r(0x1A, 1, &[0, 96])]), Err(Error::BadHandle));

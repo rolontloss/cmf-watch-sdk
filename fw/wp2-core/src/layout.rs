@@ -7,7 +7,7 @@ pub const VIEW_ID: u16 = 0xF0;
 // stub refuses a slot past its own count (`proto::parse`).
 pub const SLOTS_OLD: u8 = 8;
 pub const SLOTS_STUB8: u8 = 16;
-pub const SLOTS_MAX: u8 = 24;
+pub const SLOTS_MAX: u8 = 34;
 // the first stub whose slot count is its model's (`StubRam::slots`)
 pub const STUB_MODEL_SLOTS: u32 = 20;
 pub const LOADER_SLOT: u8 = 0xFF;
@@ -95,7 +95,7 @@ pub const WIDGET_TITLE: usize = 24;
 
 // The one character that names a slot's files: 0..9, A..F for 0..15 (as before stub 20), G..K, N..P for 16..23 (L is
 // the loader, M the emoji pack); `_` for anything else, which no stub installs (`proto::parse`).
-pub const SLOT_NAMES: &[u8; SLOTS_MAX as usize] = b"0123456789ABCDEFGHIJKNOP";
+pub const SLOT_NAMES: &[u8; SLOTS_MAX as usize] = b"0123456789ABCDEFGHIJKNOPQRSTUVWXYZ";
 
 pub fn slot_name(slot: u8) -> u8 {
     match slot {
@@ -279,7 +279,7 @@ mod tests {
         ram.stub_version = 19; // the Watch 3 Pro's rows stub: still 16
         assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (16, 16));
         ram.stub_version = STUB_MODEL_SLOTS;
-        assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (16, 24));
+        assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (16, 34));
         assert!(WP2.app_slots <= SLOTS_MAX as u32 && WP3.app_slots <= SLOTS_MAX as u32);
     }
 
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(&slot_path(20, false)[..21], b"/NAND:/wp2apps/K.pkg\0");
         assert_eq!(&slot_path(21, false)[..21], b"/NAND:/wp2apps/N.pkg\0");
         assert_eq!(&slot_path(23, true)[..21], b"/NAND:/wp2apps/P.tmp\0");
-        assert_eq!(slot_name(24), b'_');
+        assert_eq!(slot_name(34), b'_');
         let mut seen = std::collections::HashSet::new();
         for s in (0..SLOTS_MAX).chain([LOADER_SLOT, EMOJI_SLOT]) {
             assert!(seen.insert(slot_name(s)), "slot {s} shares a name");

@@ -12,7 +12,7 @@ MAX_DATA = 128
 # layout.rs StubRam::slots): 16 on the Watch Pro 2, 24 on the Watch 3 Pro
 SLOTS_OLD = 8
 SLOTS_STUB8 = 16
-SLOTS_MAX = 24
+SLOTS_MAX = 34
 STUB_MODEL_SLOTS = 20
 LOADER_SLOT = 0xFF
 STUB_SLOT = 0xFE  # INFO for it: the stub's version (docs/abi-1.4.md, "Stub version")
@@ -22,7 +22,7 @@ INFO, BEGIN, DATA, END, DELETE = 0x90A0, 0x90A1, 0x90A2, 0x90A3, 0x90A4
 MODEL_WP2, MODEL_WP3 = 1, 2
 DATA_OPCODES = {MODEL_WP2: DATA, MODEL_WP3: 0x90A9}
 MODEL_NAMES = {MODEL_WP2: "wp2", MODEL_WP3: "wp3"}
-MODEL_SLOTS = {MODEL_WP2: 16, MODEL_WP3: 24}  # wp2-core model.rs app_slots
+MODEL_SLOTS = {MODEL_WP2: 16, MODEL_WP3: 34}  # wp2-core model.rs app_slots
 PUSH, PUSH_WIDGET, PUSH_BLOB = 0x90A8, 0, 1  # stub 8, docs/widget-push.md
 
 

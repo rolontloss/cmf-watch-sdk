@@ -68,7 +68,7 @@ pub fn scan() -> [Option<Entry>; ROWS] {
     use crate::plat::fs; use wp2_core::layout::slot_path;
     let mut found: [(Option<Entry>, *mut u8); ROWS] = [(None, core::ptr::null_mut()); ROWS];
     let mut n = 0;
-    let mut present = 0u32;
+    let mut present = 0u64;
     let mut file: fs::File = [0; 0x2C];
     // a stub before 8 takes slots 0..7 only: 8.pkg..F.pkg left by a newer stub are not its apps (nor G.pkg.. before 20)
     let slots = crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL);
@@ -78,7 +78,7 @@ pub fn scan() -> [Option<Entry>; ROWS] {
         }
         // a package that opens is an app, even one this loader can't list (a newer abi_minor, a read error): its
         // named files stay
-        present |= 1 << slot;
+        present |= 1u64 << slot;
         let mut raw = [0u8; HEADER_SIZE];
         let ok = fs::read_exact(&mut file, &mut raw);
         if let Some(mut e) = entry(slot, &raw).filter(|_| ok) {
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<OrderTable>(), 8 + 24 * ROWS + END_LEN);
         // the Watch Pro 2's table is the one every loader before stub 20 has, no end marker; the Watch 3 Pro's has 24
         // names and the marker
-        let want = if cfg!(feature = "wp3") { (24, ORDER_END.len()) } else { (ORDER_SHORT, 0) };
+        let want = if cfg!(feature = "wp3") { (34, ORDER_END.len()) } else { (ORDER_SHORT, 0) };
         assert_eq!((ROWS, END_LEN), want);
     }
 

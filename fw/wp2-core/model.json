@@ -304,7 +304,7 @@
     "stock_view_id_max": {"kind": "id", "value": "0x117"},
     "menu_view": {"kind": "id", "value": "0x147"},
     "page_view_base": {"kind": "id", "value": "0x151"},
-    "app_slots": {"kind": "val", "value": "0x18"},
+    "app_slots": {"kind": "val", "value": "0x22"},
     "view_msg_preload": {"kind": "val", "value": "0x2"},
     "view_msg_layout": {"kind": "val", "value": "0x3"},
     "view_msg_delete": {"kind": "val", "value": "0x4"},

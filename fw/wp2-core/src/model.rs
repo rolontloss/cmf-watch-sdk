@@ -866,7 +866,7 @@ pub const WP3: Model = Model {
     page_view_base: 0x151,
     // stub 20: 8 more slots on this model (no pages here, so no new view ids; the page range 0x151..0x168 stays
     // above the wake-lock bound all the same). Storage: docs/recon.md "Watch 3 Pro: 24 app slots"
-    app_slots: 24,
+    app_slots: 34,
     // source: emu (gdb): breakpoints on view_send 0x101A132D, view_key 0x101A3E45 and a word-1 proc record: preload,
     // layout, delete, focus, defocus and key as on WP2 (goodbye_view's proc compares 2, 3, 4)
     view_msg_preload: Some(2),

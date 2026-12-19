@@ -260,7 +260,7 @@ ORDER_MAGIC = b"WP2ORDER"
 # the table has a field per app slot of the loader's model (wp2-core order.rs): 16 in every loader before stub 20 and
 # on the Watch Pro 2; 24 in a Watch 3 Pro loader from stub 20, whose table ORDER_END follows
 ORDER_SHORT = 16
-ORDER_LONG = 24
+ORDER_LONG = 34
 ORDER_END = b"ORDEREND"
 
 
