@@ -17,6 +17,9 @@ pub mod wfsrc;
 use core::ffi::c_void;
 use wp2_core::layout::{stub_ram, StubRam};
 
+/// this model's app slots (16; the Watch 3 Pro has 24 from stub 21, `Model::app_slots`)
+pub const SLOTS: u8 = wp2_core::model::WP2.app_slots as u8;
+
 #[repr(C)]
 pub struct StubHeader {
     pub magic: [u8; 4],

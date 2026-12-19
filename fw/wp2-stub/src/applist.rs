@@ -4,7 +4,8 @@
 use core::mem::transmute;
 use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
-use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK, LAUNCH_SHEET, SLOTS};
+use crate::SLOTS;
+use wp2_core::layout::{slot_path, stub_ram, LAUNCH_BACK, LAUNCH_SHEET};
 use wp2_core::load::sync_psram;
 use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC};
 
@@ -166,7 +167,7 @@ pub fn app_rows(data: *mut u8, keep: &[u8]) {
         return;
     }
     let mut first: Obj = core::ptr::null_mut();
-    for slot in 0..stub_ram().slots() {
+    for slot in 0..SLOTS {
         if let Some(row) = app_row(cont, data, slot) {
             first = if first.is_null() { row } else { first };
         }
@@ -279,7 +280,7 @@ pub fn grid_apps(data: *mut u8, keep: &[u8]) {
     let cont = grid_container(data);
     let mut ours: [Obj; SLOTS as usize] = [core::ptr::null_mut(); SLOTS as usize];
     let mut n = 0;
-    for slot in 0..stub_ram().slots().min(SLOTS) {
+    for slot in 0..SLOTS {
         if let Some(img) = app_icon(slot).and_then(|(block, dsc, _)| grid_icon(cont, block, dsc, open_app, app_user(slot))) {
             long_press(img, slot);
             ours[n] = img;

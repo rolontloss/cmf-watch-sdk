@@ -44,11 +44,11 @@ class PackageTest(unittest.TestCase):
             package.pack(image, name="l", version=1, kind=package.KIND_LOADER, widget_icons=[bytes(4800)])
 
     def test_set_order(self):
-        image = b"\x01" * 8 + package.ORDER_MAGIC + bytes(24 * package.ORDER_MAX) + b"\x02" * 8
+        image = b"\x01" * 8 + package.ORDER_MAGIC + bytes(24 * package.ORDER_SHORT) + b"\x02" * 8
         loader = package.pack(image, name="loader", version=3, kind=package.KIND_LOADER, relocs=(0,))
         out = package.parse(package.set_order(loader, ["hello", "api-demo"]))
         self.assertEqual((out.name, out.version, out.relocs), ("loader", 3, (0,)))
-        table = out.image[16:16 + 24 * package.ORDER_MAX]
+        table = out.image[16:16 + 24 * package.ORDER_SHORT]
         self.assertEqual(table[:48], b"hello".ljust(24, b"\0") + b"api-demo".ljust(24, b"\0"))
         self.assertFalse(any(table[48:]))
         self.assertEqual(out.image[:16] + out.image[-8:], image[:16] + image[-8:])
@@ -56,12 +56,29 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(out.model, "wp2")
         wp3 = package.pack(image, name="loader", version=3, kind=package.KIND_LOADER, model="wp3")
         self.assertEqual(package.parse(package.set_order(wp3, ["hello"])).model, "wp3", "the model byte stays")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "at most 16"):
             package.set_order(loader, ["x"] * 17)
         with self.assertRaises(ValueError):
             package.set_order(package.pack(image, name="a", version=1), ["x"])
         with self.assertRaises(ValueError):  # a relocated word inside the table
             package.set_order(package.pack(image, name="l", version=1, kind=package.KIND_LOADER, relocs=(20,)), [])
+
+    def test_set_order_long_table(self):
+        # a Watch 3 Pro loader from stub 21: 24 fields, then ORDER_END (wp2-core order.rs)
+        image = b"\x01" * 8 + package.ORDER_MAGIC + bytes(24 * 24) + package.ORDER_END + b"\x02" * 8
+        loader = package.pack(image, name="loader", version=6, kind=package.KIND_LOADER, model="wp3")
+        names = [f"app{n}" for n in range(24)]
+        out = package.parse(package.set_order(loader, names)).image
+        self.assertEqual(out[16:16 + 24 * 24], b"".join(n.encode().ljust(24, b"\0") for n in names))
+        self.assertEqual(out[16 + 24 * 24:], package.ORDER_END + b"\x02" * 8, "marker and code untouched")
+        with self.assertRaisesRegex(ValueError, "at most 24"):
+            package.set_order(loader, names + ["x"])
+        # an older loader: 16 fields, then code that is not the marker
+        old = b"\x01" * 8 + package.ORDER_MAGIC + bytes(24 * 16) + b"\x7f" * 400
+        old_loader = package.pack(old, name="loader", version=5, kind=package.KIND_LOADER, model="wp3")
+        with self.assertRaisesRegex(ValueError, "at most 16"):
+            package.set_order(old_loader, names)
+        self.assertEqual(package.parse(package.set_order(old_loader, names[:16])).image[16 + 24 * 16:], b"\x7f" * 400)
 
     def test_features(self):
         from wp2apps import icon

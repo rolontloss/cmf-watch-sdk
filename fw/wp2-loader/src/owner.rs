@@ -6,7 +6,7 @@
 //   app's files deleted, the marker rewritten.
 // - `sweep` when the menu lists the apps: a marker in a slot with no app → its files and the marker deleted.
 use wp2_core::fs;
-use wp2_core::layout::{owner_path, DIR};
+use wp2_core::layout::{name_slot, owner_path, DIR};
 use wp2_core::stock;
 
 /// The slot's app now is `name` (its package header's name field, NUL-padded).
@@ -32,10 +32,10 @@ pub fn adopt(slot: u8, name: &[u8; 24]) { #[cfg(feature = "wp3")] return;
 }
 
 /// The menu found apps in the slots of `present` (bits): the named files of a slot left empty go.
-pub fn sweep(present: u16, slots: u8) { #[cfg(feature = "wp3")] return;
+pub fn sweep(present: u32, slots: u8) { #[cfg(feature = "wp3")] return;
     let mut f: fs::File = [0; 0x2C];
-    let mut gone = 0u16;
-    for slot in 0..slots.min(16) {
+    let mut gone = 0u32;
+    for slot in 0..slots {
         if present >> slot & 1 == 0 && fs::open(&mut f, &owner_path(slot), fs::READ) >= 0 {
             fs::close(&mut f);
             fs::unlink(&owner_path(slot));
@@ -52,7 +52,7 @@ const NAME: usize = 24;
 
 /// Deletes `<d>_*` for each slot d in `slots` (bits): a directory pass collects up to BATCH names, they go, again
 /// till a pass finds none (no unlink while the directory is open).
-fn delete_files(slots: u16) {
+fn delete_files(slots: u32) {
     type Open = extern "C" fn(*mut u32, *const u8) -> i32;
     type Read = extern "C" fn(*mut u32, *mut u32) -> i32;
     type Close = extern "C" fn(*mut u32) -> i32;
@@ -76,11 +76,7 @@ fn delete_files(slots: u16) {
                 break;
             }
             let name = &raw[1..1 + len];
-            let d = match name[0] {
-                c @ b'0'..=b'9' => c - b'0',
-                c @ b'A'..=b'F' => c - b'A' + 10,
-                _ => continue,
-            };
+            let Some(d) = name_slot(name[0]) else { continue };
             if len >= 3 && len < NAME && name[1] == b'_' && slots >> d & 1 != 0 {
                 names[n][..len].copy_from_slice(name);
                 n += 1;

@@ -19,7 +19,8 @@
 // function pointers, so our view id cannot go into the stock entry table.
 use core::mem::transmute;
 use core::ptr::null_mut;
-use wp2_core::layout::{slot_path, LAUNCH_BACK, LOADER_SLOT, SLOTS};
+use crate::SLOTS;
+use wp2_core::layout::{slot_path, LAUNCH_BACK, LOADER_SLOT};
 use wp2_core::model::WP3 as M;
 use wp2_core::order::{self, Order, Scan};
 use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC, ICON_SIDE};
@@ -128,7 +129,7 @@ struct Apps {
 fn installed() -> Apps {
     let mut a = Apps { n: 0, slots: [0; SLOTS as usize], keys: [0; SLOTS as usize], names: [[0; 24]; SLOTS as usize] };
     let mut file: fs::File = [0; 0x2C];
-    for slot in 0..crate::ble::ram().slots().min(SLOTS) {
+    for slot in 0..SLOTS {
         if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
             continue;
         }
@@ -157,16 +158,17 @@ fn installed() -> Apps {
     a
 }
 
-/// The phone's order from the installed loader package (docs/app-order.md); none = slot order.
-fn loader_order() -> Order {
+/// The phone's order from the installed loader package (docs/app-order.md); none = slot order. A loader from before
+/// stub 21 carries 16 names (`Scan` tells by the table's end marker).
+fn loader_order() -> Order<{ SLOTS as usize }> {
     const CHUNK: usize = 512;
-    let none = [[0u8; 24]; order::ORDER_MAX];
-    let block = crate::alloc((CHUNK + size_of::<Scan>()) as u32);
+    let none = [[0u8; 24]; SLOTS as usize];
+    let block = crate::alloc((CHUNK + size_of::<Scan<{ SLOTS as usize }>>()) as u32);
     if block.is_null() {
         return none;
     }
     let (buf, scan) = unsafe {
-        let scan = block.add(CHUNK) as *mut Scan;
+        let scan = block.add(CHUNK) as *mut Scan<{ SLOTS as usize }>;
         scan.write(Scan::new());
         (core::slice::from_raw_parts_mut(block, CHUNK), &mut *scan)
     };

@@ -386,6 +386,43 @@ Grid style: unchanged, the "Apps" icon only. The grid's 30-pointer object array 
 container pointer, and both its place function `0x101C70EB` and its scroll handler read one pointer per child, so
 more icons than free array slots (30 minus the entries shown, at most 3) cannot be added without replacing both.
 
+### Watch 3 Pro (1.0.1.77): 24 app slots (stub 21)
+
+The slot count is per model from stub 21 (`Model::app_slots`, `layout::StubRam::slots`, `docs/abi-1.4.md` "24 app
+slots on the Watch 3 Pro"): 24 here, 16 on the Watch Pro 2. Measured against the rows build (stub 20, `956c6bc`):
+
+| Budget | Stub 20 | Stub 21 | Limit | Confidence |
+|---|---|---|---|---|
+| WP3 stub (`wp3-stub.bin`) | `0x409C` | `0x40F8` (+92 B) | | high (build) |
+| WP3 stub + view table in `app-wp3.bin` (from `0x102BD280`) | `0x4F24` | `0x4F7C` | `0x5000` (`WP3_STUB_MAX`): `0x84` B left | high (build) |
+| WP2 stub (`wp2-stub.bin`) | 25 306 B | 25 330 B (+24) | `STUB_MAX` `0x9000` | high (build) |
+| WP3 loader image | 57 052 B | 58 220 B (+1 168: 24 menu rows, the 24-name table and `ORDEREND`) | `LOADER_SIZE` 128 KiB | high (build) |
+| WP2 loader image | 71 056 B | 71 064 B | 128 KiB | high (build) |
+| `StubRam` | unchanged | unchanged: no per-slot array grows on this model (`push_at` stays the Watch Pro 2's 16, PUSH is NoApp here) | `0x1000` | high (layout tests) |
+| Files per slot | `<d>.pkg`, `.dat`/`.new`, `.wgt`, `.psh`, `.tmp` | `G`..`K`, `N`..`P` for 16..23 (`layout::slot_name`; `L`, `M` are the loader and emoji) | | high (tests) |
+| /NAND: (`udisk`, FAT16, 2 KiB clusters, 32 243 712 data bytes per cmf.arnv.dev) | | worst case per slot ~340 KiB (64 + 128 KiB image + 128 KiB relocations + 16 trailer icons + `.dat` 4 KiB), 24 slots ~8 MiB; 24 real apps 1.1 MiB | 30.75 MiB | medium (arithmetic; the real watch's free space not measured) |
+
+Stack: the WP3 stub's list hook keeps the installed apps (24 × 29 B) and the 24-name order (576 B) on the UI thread's
+stack while it sorts; the order table is read in a RES block (`Scan<24>`, 600 B + 512 B chunk). The list holds 24 app
+rows + Apps + the 27..30 stock rows, each app row a 96 px icon block (27.7 KiB of `ResFbHeap`), 0.66 MiB for 24.
+
+The order: a 24-field `WP2ORDER` table followed by `ORDEREND`; the stub takes fields 16..23 only with that marker, so
+an older loader's 16 fields (followed by code) stay 16 (`wp2_core::order::Scan`). The `/NAND2:` voice recording
+volume (`res_f`) is not used.
+
+Emulator (stock 1.0.1.77 with this stub, loader v6, 24 real apps, 1 160 505 B of packages), all 18 checks passed and
+no fault in the UART log: the stub reports version 21, model 2, 24 slots; 24 distinct apps in slots 0..23 (the
+automatic pick filled 16..23); the 17th and 24th rows of the stock list and of the Apps menu each opened slot 16 and
+slot 23 and came back; the Apps row follows the 24th app; removing slot 20 left 23 and the 21st row then opened slot
+21; a reboot kept the 23; a reversed 23-name order put slot 23 first and slot 6 on the 17th row (a 16-name reading
+would put slot 0 there); after a second reboot the order held (first row slot 23, last row slot 0). The Watch Pro 2
+e2e (`tests/test_slots16_e2e.py`) still passes on stub 21: 16 slots, an upload to slot 16 is refused.
+
+Emulator hazard (not FMC code): after ~550..800 guest s with no BLE link the stock stack sends vendor HCI `0xFC8B`;
+Netsim's rootcanal decodes it as Intel "DDC Config Write", fails its length check (`len >= 2 && offset + len + 1 <=
+parameters.size()`) and netsimd aborts; the guest then logs `opcode 0xfc8b err: -11`, resets BT and asserts in
+`zephyr/kernel/work.c:545` (kernel panic in `main`). Long UI-only runs keep a BLE query at least once a host minute.
+
 ## Plan 2, task 7: app thread, time, crown and touch
 
 Ghidra (`scripts/recon/decomp`) on `0x101BE1A2`, `0x10146060`, `0x10105C90`, `0x1019B2D8`, `0x1018B234`, the knob

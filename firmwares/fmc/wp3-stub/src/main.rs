@@ -14,6 +14,9 @@ use core::ffi::c_void;
 use wp2_core::model;
 use wp2_core::wfguard::{self, Timers, WP3};
 
+/// this model's app slots: 24 from stub 21 (`Model::app_slots`; files G..K, N..P for 16..23, layout::slot_name)
+pub const SLOTS: u8 = model::WP3.app_slots as u8;
+
 #[repr(C)]
 pub struct Header {
     magic: [u8; 4],

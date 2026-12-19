@@ -215,7 +215,7 @@ extern "C" fn create(ctx: *mut Ctx) -> i32 {
     let s = unsafe { &mut *ctx.state };
     style(ctx.obj, STYLE_BG_COLOR, CARD_BG);
     let slot = param(ctx.obj).wrapping_sub(1);
-    if slot >= wp2_core::layout::SLOTS {
+    if slot >= crate::SLOTS {
         apps(s, ctx.obj);
         return 0;
     }

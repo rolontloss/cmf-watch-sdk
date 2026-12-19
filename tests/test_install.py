@@ -59,6 +59,29 @@ class InstallFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn((install.INFO, bytes([15])), s.calls)
         self.assertNotIn((install.INFO, bytes([8])), FakeSession(stub=6).calls)
 
+    async def test_slots_16_to_23_on_a_watch_3_pro_from_stub_20(self):
+        full = {n: sample(f"app{n}")[:64] for n in range(16)}
+        for stub, model in ((20, 2), (21, None), (30, None)):  # the rows stub; a Watch Pro 2 stays at 16
+            s = FakeSession(full, stub=stub, model=model)
+            with self.assertRaisesRegex(ValueError, "no free slot"):
+                await install.install(s, sample())
+            self.assertNotIn((install.INFO, bytes([16])), s.calls)
+        s = FakeSession(full, stub=21, model=2)
+        self.assertEqual(await install.install(s, sample()), 16)
+        self.assertIn((install.INFO, bytes([23])), s.calls)
+        self.assertNotIn((install.INFO, bytes([24])), s.calls)
+        every = {n: sample(f"app{n}")[:64] for n in range(24)}
+        with self.assertRaisesRegex(ValueError, "no free slot"):
+            await install.install(FakeSession(every, stub=21, model=2), sample())
+        self.assertEqual(await install.install(FakeSession(every, stub=21, model=2), sample("app23")), 23)
+        # an explicit slot past the watch's count stops before BEGIN
+        s = FakeSession(stub=20, model=2)
+        with self.assertRaisesRegex(ValueError, "slot 16 is past this watch's 16 app slots"):
+            await install.install(s, sample(), 16)
+        self.assertNotIn(install.BEGIN, [c for c, _ in s.calls])
+        self.assertEqual(install.slots(install.Stub(21, 3)), 16)
+        self.assertEqual(install.slots(install.Stub(21, 3, install.MODEL_WP3)), 24)
+
     async def test_big_loader_needs_stub_11(self):
         big = package.pack(bytes(0x10004), name="loader", version=1, kind=package.KIND_LOADER)
         old = FakeSession(stub=10)
@@ -216,8 +239,9 @@ class CliTest(unittest.TestCase):
         from wp2apps import cli
         self.assertEqual(cli.slot_arg("L"), 0xFF)
         self.assertEqual(cli.slot_arg("15"), 15)
+        self.assertEqual(cli.slot_arg("23"), 23)  # a Watch 3 Pro from stub 21; install checks the watch's count
         with self.assertRaises(Exception):
-            cli.slot_arg("16")
+            cli.slot_arg("24")
 
     def test_stock_app_failure_is_error_with_stderr(self):
         from unittest import mock

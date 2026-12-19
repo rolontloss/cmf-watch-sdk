@@ -1,7 +1,7 @@
 # App order in the Apps menu (contract for the phone)
 
 The watch's Apps menu ("Custom Apps") lists the apps the phone names first, in the phone's order, then every other
-installed app in slot order. On the Watch 3 Pro (stub 20) the app rows in the stock app list follow the same order:
+installed app in slot order. On the Watch 3 Pro (stub 21 on) the app rows in the stock app list follow the same order:
 the stub reads the table from the installed loader package. The order travels inside the **loader package**: the phone writes its list into a table
 in the loader image and installs that loader with the usual `BEGIN`/`DATA`/`END` to slot `0xFF`. No new command, no
 stub change: works on every stub that installs loaders (stub 1 and later), from the loader of 2026-11-19 on.
@@ -20,13 +20,18 @@ Cost: one loader install (about 54 KiB, the same transfer as a loader update) pe
 ## The table
 
 In the loader image (the bytes after the 64-byte package header) there is exactly one occurrence of the 8 ASCII
-bytes `WP2ORDER` (`57 50 32 4F 52 44 45 52`). The 384 bytes after it are the table: 16 fields of 24 bytes.
+bytes `WP2ORDER` (`57 50 32 4F 52 44 45 52`). The bytes after it are the table: 16 fields of 24 bytes (384 bytes) in
+every Watch Pro 2 loader and every loader before stub 21; 24 fields (576 bytes) in a Watch 3 Pro loader from stub 21,
+which then has the 8 bytes `ORDEREND` (`4F 52 44 45 52 45 4E 44`) right after the table. A host tells them apart by
+those 8 bytes at `t + 576` (step 2 below): there, the table is 24 fields; anywhere else, 16.
 
 - Field `i` is the package name of the app for row `i`, exactly as in that app's package header at offset `0x08`
   (UTF-8, 1..23 bytes, padded with `00` to 24 bytes). Byte-exact compare, case-sensitive. The phone gets the names
   from `INFO` (header bytes `0x08..0x20`) or from the packages it installed.
-- The first field that starts with `00` ends the list; fill all fields after it with `00`. At most 16 names: one per
-  slot on stub 8 (16 slots), 8 slots before it.
+- The first field that starts with `00` ends the list; fill all fields after it with `00`. At most one name per field:
+  16, or 24 in a 24-field table (one per slot of a Watch 3 Pro on stub 21). A host that knows only 16 fields writes 16
+  into a 24-field table and leaves the rest zero: still a valid list, the other apps follow in slot order. The Watch 3
+  Pro stub reads 24 fields only when `ORDEREND` follows them, so an older loader's 16 fields stay 16.
 - Names that are not installed are skipped. Installed apps not in the list follow, in slot order. A name listed
   twice counts at its first place. All fields zero = slot order (the shipped loader).
 - The table holds no relocations: `wp2apps order` refuses a loader where it would.
@@ -36,7 +41,7 @@ bytes `WP2ORDER` (`57 50 32 4F 52 44 45 52`). The 384 bytes after it are the tab
 1. Take the loader package it ships (`loader.wp2app`, the same file it installs on a loader update).
 2. Find `WP2ORDER` in the image (search `package[64:]`; it must occur once; none = a loader older than this feature,
    install a newer one). Let `t = 64 + offset + 8`.
-3. Write the 384-byte table at `package[t : t + 384]`.
+3. Write the table at `package[t : t + 24 × fields]` (`fields` from step 2), never past it: the marker stays.
 4. Re-sign the header (little-endian, CRC-32 = zlib/IEEE, `crc32` in any standard library):
    - `body_crc` at header `0x30` = `crc32(package[64:])` (image and relocation table);
    - `header_crc` at `0x34` = `crc32(package[0:0x34])`, computed after writing `body_crc`.

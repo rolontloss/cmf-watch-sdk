@@ -1,4 +1,4 @@
-use crate::layout::{APP_SIZE, LOADER_ABI_MINOR, LOADER_SIZE, LOADER_SLOT, SLOTS};
+use crate::layout::{APP_SIZE, LOADER_ABI_MINOR, LOADER_SIZE, LOADER_SLOT, SLOTS_MAX};
 
 pub const HEADER_SIZE: usize = 0x40;
 const MAGIC: &[u8; 4] = b"WP2A";
@@ -63,11 +63,12 @@ pub fn parse_header(raw: &[u8; HEADER_SIZE]) -> Result<Header, PkgError> {
     })
 }
 
-// ponytail: a slot outside 0..SLOTS and not LOADER_SLOT is reported as Kind
+// ponytail: a slot outside 0..SLOTS_MAX and not LOADER_SLOT is reported as Kind. The model's own count is enforced
+// where a slot comes in (proto::parse) and where slots are listed (0..StubRam::slots)
 pub fn check_slot(h: &Header, slot: u8) -> Result<(), PkgError> {
     let limit = match (slot, h.kind) {
         (LOADER_SLOT, KIND_LOADER) => LOADER_SIZE,
-        (s, KIND_APP) if s < SLOTS => APP_SIZE,
+        (s, KIND_APP) if s < SLOTS_MAX => APP_SIZE,
         _ => return Err(PkgError::Kind),
     };
     if h.abi != 1 || u16::from(h.abi_minor) > LOADER_ABI_MINOR {
