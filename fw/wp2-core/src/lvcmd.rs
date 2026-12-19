@@ -136,7 +136,7 @@ pub enum Rec<'a> {
     /// Pixels in the app block as an `lv_img_dsc_t` source (`IMAGE_SRC`, opcode 0x19): `ptr` points at `w * hh`
     /// RGB565 pixels (`cf` 4) that must lie inside the running app's image (checked in `lv::submit`).
     Image { h: u16, ptr: u32, w: u16, hh: u16, cf: u8 },
-    /// ACCENT (opcode 0x1D, see `accent::request`): the watch-face configuration, the loader fills the record's
+    /// ACCENT (opcode 0x1E, see `accent::request`): the watch-face configuration and the user's accent, the loader fills the record's
     /// response space. Handle and payload are fixed by the service.
     Accent,
 }
@@ -300,7 +300,7 @@ fn decode<'a>(buf: &mut &'a [u8]) -> Result<Rec<'a>, Error> {
             // the ACCENT service record: op and index, response space (accent::request checks the whole shape)
             need(crate::accent::RESPONSE + 4)?;
             let [op, i0, i1, 0, ..] = *p else { return Err(Error::Malformed) };
-            if op != crate::accent::OP_FACE || u16le(&[i0, i1]) != 0 {
+            if !crate::accent::valid(op, u16le(&[i0, i1])) {
                 return Err(Error::BadValue);
             }
             Rec::Accent
