@@ -1420,3 +1420,10 @@ emulator's full OTA.
 | OTA chunks | the resource installer decodes each `LZMA` chunk with a 64 KiB input buffer: a res_e of one 2 MiB chunk (450 KB packed) fails (`XzDecode error! in_bufsize 0x10000 < 0x6dd1c`, `failed to write file res_e.bin`), the OTA resets and the watch keeps its firmware. The stock's resources are 32 KiB chunks (largest packed `0x7FB4`); TEMP.bin is 2 MiB chunks | high (emulator OTA) |
 | Install | the figOS stub, at the face's PRELOAD before the loader view loads the loader: `/NAND:E/L.pkg` and `/NAND:E/S.pkg` whose 64-byte package header (with its body CRC) differs from the installed one are copied to the slot's `.tmp`, then renamed over the package | emulator |
 
+## Accent setting (loader of 2026-12-18): no new stock addresses
+
+The user's accent (docs/accent-color.md, "Setting") reads only the face list already recorded above, re-checked for
+this loader: `WfmPara` at `0x3801AE50` (JX402 1.0.0.73) and `0x38026CAC` (Watch 3 Pro 1.0.1.77), active entry `+7`
+for the color index; the emulator runs of 2026-12-18 read count, active entry and color there on both models. The
+setting file goes through the stock fs calls the loader already uses (`plat::fs`). Nothing else in the stock image
+is touched.
