@@ -424,6 +424,10 @@ can't be read back. So the stub answers its own release:
   reads it too). The loader writes `open_ready = 1` once its view has its first screen up (stub version ≥ 19 only);
   apps see nothing of it. The loader's own open (an app from the Custom Apps menu) needs no stub. Order: the OTA, then
   the loader (an older loader leaves `open_ready` unset: the stub waits its 700 ms for view 240).
+- Stub 21 (no ABI bump): the Watch 3 Pro's stock app list has a row per installed app (`docs/recon.md`, "Watch 3 Pro
+  (1.0.1.77): a row per app"). The Watch Pro 2 stub is unchanged.
+- Stub 22 (no ABI bump): the slot count is the model's: 24 on the Watch 3 Pro, still 16 on the Watch Pro 2 ("24 app
+  slots on the Watch 3 Pro" below).
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
@@ -458,6 +462,27 @@ can't be read back. So the stub answers its own release:
   (emulator). An icon that does not fit falls back to the letter (`heap::alloc` checks first).
 - **Order of updates.** OTA first (stub 8), then the loader; until the OTA the phone sees 8 slots and installs only
   there. Downgrading the stub leaves `8.pkg`..`F.pkg` on NAND unseen: remove them before.
+
+## 24 app slots on the Watch 3 Pro (stub 22, no ABI bump)
+
+- **Which stub takes which slots.** From stub 22 the count is the model's (`Model::app_slots`, `wp2-core` model.rs):
+  the Watch 3 Pro stub accepts app slots `0..23` in `INFO`, `BEGIN`, `DELETE` and `MSG`; the Watch Pro 2 stub stays at
+  `0..15` and answers `BadRequest` (1) for `16..23`. The host reads the stub version and the model byte (`INFO` slot
+  `0xFE`; the Watch 3 Pro stub sends model 2): stub `>= 22` on model 2 → 24 slots, else the 16/8 rule above
+  (`install.slots`). Stub 21 on a Watch 3 Pro is 16. Slot numbers stay bytes; `0xFD`, `0xFE`, `0xFF` (emoji, stub,
+  loader) keep their meaning and no code treats `16..23` as special.
+- **Files.** One character per slot, `layout::slot_name`: `0`..`9`, `A`..`F` for `0..15` as before, then `G H I J K
+  N O P` for `16..23` (`L` is the loader, `M` the emoji pack, `S` figOS's shell). Slots `0..15` keep their names, so nothing moves on the
+  OTA.
+- **No pages, no widgets, no `PUSH` on the Watch 3 Pro** (milestone M3), so the 8 new slots add no view ids, no
+  `wgt_reg` params and no `StubRam` bytes: `push_at` stays 16 entries (the Watch Pro 2's), and `StubRam` keeps its
+  layout and size.
+- **Loader.** The Watch 3 Pro loader has 24 menu rows (`menu::ROWS` = the model's `app_slots`) and lists
+  `0..StubRam::slots(model)`: 24 on stub 22, 16 on stub 8..21. An older loader lists 16 on stub 22: install the new
+  loader with the OTA, or apps in `16..23` stay out of the Apps menu (the stock list's rows still show them).
+- **App order.** The Watch 3 Pro loader's `WP2ORDER` table has 24 fields followed by `ORDER_END` (`docs/app-order.md`).
+- **Order of updates.** The loader first (it runs on stub 21 with 16 slots), then the OTA (stub 22). Until the OTA the
+  phone sees 16 slots. Downgrading the stub leaves `G.pkg`..`P.pkg` on NAND unseen: remove them first.
 
 ## Bitmap blit (loader of 2026-11-27, no ABI bump)
 

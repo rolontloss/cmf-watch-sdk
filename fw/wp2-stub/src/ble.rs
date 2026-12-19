@@ -183,7 +183,7 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
     if c2 == INFO || c2 == DELETE {
         abort(ram); // a host only sends these between transfers, so an open one was abandoned
     }
-    match parse(c2, payload) {
+    match parse(c2, payload, crate::SLOTS) {
         Err(s) => status(out, s),
         Ok(Request::Info(slot)) => info(slot, out),
         // status, the stub's release (u32 LE), the highest package abi_minor it accepts

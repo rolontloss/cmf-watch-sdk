@@ -160,17 +160,20 @@ def cmd_nor(args):
         out.write(data)
 
 
+SLOT_RANGE = "slot must be 0..23 (8..15 from stub 8; 16..23 on a Watch 3 Pro from stub 22)"
+
+
 def slot_arg(text):
     if text.upper() == "L":
         return install.LOADER_SLOT
-    if not text.isdigit() or int(text) >= install.SLOTS:
-        raise argparse.ArgumentTypeError("slot must be 0..15 (8..15 from stub 8) or L")
+    if not text.isdigit() or int(text) >= install.SLOTS_MAX:
+        raise argparse.ArgumentTypeError(SLOT_RANGE + " or L")
     return int(text)
 
 
 def app_slot_arg(text):
-    if not text.isdigit() or int(text) >= install.SLOTS:
-        raise argparse.ArgumentTypeError("slot must be 0..15 (8..15 from stub 8)")
+    if not text.isdigit() or int(text) >= install.SLOTS_MAX:
+        raise argparse.ArgumentTypeError(SLOT_RANGE)
     return int(text)
 
 

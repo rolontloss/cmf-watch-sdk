@@ -1,4 +1,4 @@
-"""Stub 8: 16 app slots. Fills all of them (15 copies of vibration-lab under other names, so 15 icons, and hello in
+"""Stub 8: 16 app slots (still 16 on the Watch Pro 2 from stub 22, which refuses slot 16). Fills all of them (15 copies of vibration-lab under other names, so 15 icons, and hello in
 slot 15 with its page on view 0x107), then checks the list, the menu with every icon loaded, and the page.
 Logs the RES heap with the full menu open and the free space of /NAND: (statvfs) to runs/e2e/<run>/slots16.json.
 Needs target/app-wp2.bin (scripts/build-fw), target/loader.wp2app, hello and vibration-lab (scripts/build-app),
@@ -51,13 +51,22 @@ class Slots16Test(unittest.TestCase):
                 for n in range(HELLO):
                     await install.install(session, (target / f"lab-{n:x}.wp2app").read_bytes(), n)
                 await install.install(session, (target / "hello.wp2app").read_bytes(), HELLO)
+                # stub 22: slots 16..23 are the Watch 3 Pro's; this stub refuses them at BEGIN
+                try:
+                    await install.upload(session, 16, (target / "hello.wp2app").read_bytes())
+                    report["slot16"] = "taken"
+                except ValueError as error:
+                    report["slot16"] = str(error)
             asyncio.run(cli.with_watch(type("Args", (), {"hci_port": port, "address": None})(), all_apps))
             listing = json.loads(harness.cli_out(["list", "--hci-port", port]))
-            self.assertEqual(listing["stub"]["version"], 19)
+            self.assertEqual(listing["stub"]["version"], 22)
+            self.assertEqual(install.slots(install.Stub(22, None)), 16, "a Watch Pro 2 stays at 16 from stub 22")
             self.assertEqual({k: v["name"] for k, v in listing["slots"].items() if k != "L"},
                              {**{str(n): f"lab-{n:x}" for n in range(HELLO)}, str(HELLO): "hello"})
+            self.assertIn("BAD_REQUEST", report["slot16"], "a Watch Pro 2 stub takes no slot 16")
             harness.ready(emu)
             self.assertEqual(harness.read_file(emu, b"/NAND:/wp2apps/F.pkg", 4), b"WP2A", "slot 15 is F.pkg")
+            self.assertEqual(harness.read_file(emu, b"/NAND:/wp2apps/G.pkg", 4), None, "no G.pkg on a Watch Pro 2")
             report["nand_after"] = statvfs(emu, b"/NAND:/")
             report["res_free_menu_closed"] = harness.u32(emu, harness.HEAP + 8)
 

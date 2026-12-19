@@ -215,7 +215,7 @@ uv run --locked wp2apps install target/<name>.wp2app --address <UUID>
   lowercase letters, digits, `-` and `_` shows as a title (`word-guess` as "Word Guess"), the package name stays. A version over 99
   (every store app: 0.1.0 is 1000) isn't shown, the name takes its place. Rows come in the order the phone set, then the other
   apps in slot order (`docs/app-order.md`). 16 slots from stub 8, 8 before it (`docs/abi-1.4.md`, "16 app
-  slots"). If `main` returns a non-zero code, the row shows `Error <code>` for 2 s (`fw/wp2-loader/src/main.rs`, `fail`).
+  slots"); 24 on a Watch 3 Pro from stub 22 ("24 app slots on the Watch 3 Pro"). If `main` returns a non-zero code, the row shows `Error <code>` for 2 s (`fw/wp2-loader/src/main.rs`, `fail`).
 - Remove on the watch: a long press on the app's row asks "Delete" / "Cancel" with its name; Delete removes the
   package and its data (as `wp2apps remove`) and the list is built again (loader of 2026-11-14,
   `tests/test_menu_delete_e2e.py`).

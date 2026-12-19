@@ -22,7 +22,8 @@ pub struct Full;
 
 pub fn page_slot(view_id: u32) -> Option<u8> {
     let s = view_id.wrapping_sub(PAGE_VIEW as u32);
-    (s < crate::layout::SLOTS as u32).then_some(s as u8)
+    // pages are the Watch Pro 2's (16 slots): 0xF8 + 16 on is not checked against its stock view table
+    (s < crate::model::WP2.app_slots).then_some(s as u8)
 }
 
 fn len(c: &Cards) -> usize {

@@ -1,7 +1,8 @@
-use wp2_core::layout::SLOTS;
 use wp2_core::pkg::{check_slot, parse_header, HEADER_SIZE};
 
-pub const ROWS: usize = SLOTS as usize;
+// a row per app slot of this loader's model (`Model::app_slots`: 16, 24 on the Watch 3 Pro); a stub before 21 fills
+// only the first 16 (`StubRam::slots`)
+pub const ROWS: usize = if cfg!(feature = "wp3") { wp2_core::model::WP3.app_slots } else { wp2_core::model::WP2.app_slots } as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
@@ -21,19 +22,34 @@ pub fn entry(slot: u8, raw: &[u8; HEADER_SIZE]) -> Option<Entry> {
     Some(Entry { slot, name: h.name, len, version: h.version, size: h.image_size, features: 0 })
 }
 
-// The phone's app order (docs/app-order.md), in this loader's image; wp2_core::order has the format.
-pub use wp2_core::order::{Order, ORDER_MAGIC, ORDER_MAX};
+// The phone's app order (docs/app-order.md), in this loader's image; wp2_core::order has the format: a name per row,
+// and after more than ORDER_SHORT of them the ORDER_END marker that tells a host the table's length.
+pub use wp2_core::order::{ORDER_END, ORDER_MAGIC, ORDER_SHORT};
+pub type Order = wp2_core::order::Order<ROWS>;
+const END_LEN: usize = if ROWS > ORDER_SHORT { ORDER_END.len() } else { 0 };
 
 #[repr(C)]
 pub struct OrderTable {
     pub magic: [u8; 8],
     pub names: Order,
+    pub end: [u8; END_LEN],
+}
+
+#[cfg(target_os = "none")]
+const fn end_marker() -> [u8; END_LEN] {
+    let mut end = [0; END_LEN];
+    let mut i = 0;
+    while i < END_LEN {
+        end[i] = ORDER_END[i];
+        i += 1;
+    }
+    end
 }
 
 #[cfg(target_os = "none")]
 #[used]
 #[unsafe(no_mangle)]
-static WP2_ORDER: OrderTable = OrderTable { magic: *ORDER_MAGIC, names: [[0; 24]; ORDER_MAX] };
+static WP2_ORDER: OrderTable = OrderTable { magic: *ORDER_MAGIC, names: [[0; 24]; ROWS], end: end_marker() };
 
 // black_box: the compiler would fold the all-zero initializer the phone overwrites
 #[cfg(target_os = "none")]
@@ -52,10 +68,11 @@ pub fn scan() -> [Option<Entry>; ROWS] {
     use crate::plat::fs; use wp2_core::layout::slot_path;
     let mut found: [(Option<Entry>, *mut u8); ROWS] = [(None, core::ptr::null_mut()); ROWS];
     let mut n = 0;
-    let mut present = 0u16;
+    let mut present = 0u32;
     let mut file: fs::File = [0; 0x2C];
-    // a stub before 8 takes slots 0..7 only: 8.pkg..F.pkg left by a newer stub are not its apps
-    for slot in 0..crate::plat::stub_ram().slots() {
+    // a stub before 8 takes slots 0..7 only: 8.pkg..F.pkg left by a newer stub are not its apps (nor G.pkg.. before 22)
+    let slots = crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL);
+    for slot in 0..slots {
         if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
             continue;
         }
@@ -84,7 +101,7 @@ pub fn scan() -> [Option<Entry>; ROWS] {
         fs::close(&mut file);
     }
     // the named files of apps since removed
-    crate::owner::sweep(present, crate::plat::stub_ram().slots());
+    crate::owner::sweep(present, slots);
     let order = order();
     // ponytail: insertion sort, core's sort costs ~7 KiB of the loader region
     for i in 1..n {
@@ -621,7 +638,7 @@ mod tests {
 
     #[test]
     fn order_ranks_rows() {
-        let mut order: Order = [[0; 24]; ORDER_MAX];
+        let mut order: Order = [[0; 24]; ROWS];
         let field = |s: &[u8]| { let mut f = [0u8; 24]; f[..s.len()].copy_from_slice(s); f };
         (order[0], order[1], order[2]) = (field(b"c"), field(b"gone"), field(b"a"));
         order[4] = field(b"b"); // after the end of the list: ignored
@@ -631,9 +648,13 @@ mod tests {
         }
         rows.sort_unstable_by_key(|e| rank(e, &order));
         assert_eq!(rows.map(|e| e.name[0]), *b"cabd");
-        rows.sort_unstable_by_key(|e| rank(e, &[[0; 24]; ORDER_MAX]));
+        rows.sort_unstable_by_key(|e| rank(e, &[[0; 24]; ROWS]));
         assert_eq!(rows.map(|e| e.slot), [0, 1, 2, 3], "no list: slot order");
-        assert_eq!(core::mem::size_of::<OrderTable>(), 8 + 24 * ORDER_MAX);
+        assert_eq!(core::mem::size_of::<OrderTable>(), 8 + 24 * ROWS + END_LEN);
+        // the Watch Pro 2's table is the one every loader before stub 22 has, no end marker; the Watch 3 Pro's has 24
+        // names and the marker
+        let want = if cfg!(feature = "wp3") { (24, ORDER_END.len()) } else { (ORDER_SHORT, 0) };
+        assert_eq!((ROWS, END_LEN), want);
     }
 
     #[test]

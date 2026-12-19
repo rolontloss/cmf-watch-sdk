@@ -17,7 +17,7 @@ Open with `Storage::open(api)`. A loader without service v1 returns `storage::UN
 when its command decoder answers -22. Show an update message and keep normal navigation available. Probe
 support at runtime; the ABI minor alone does not prove a loader has this service.
 
-- `capabilities()` returns the service version and limits, including the active stub's 8 or 16 app slots.
+- `capabilities()` returns the service version and limits, including the active stub's 8, 16 or (Watch 3 Pro, stub 22) 24 app slots.
 - `filesystem()` refreshes measured FAT data-cluster capacity and free bytes, the allocation unit and logical
   sizes of SDK package/data/widget/loader files. These file sizes are subsets of used space, not additional
   allocations. It does not treat firmware reservations as writable space.

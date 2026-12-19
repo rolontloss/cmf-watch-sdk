@@ -8,8 +8,12 @@ from . import package
 from .link import SYSTEM
 
 MAX_DATA = 128
-SLOTS = 16  # stub 8; a stub before it takes 0..7 (`slots`)
+# app slots (`slots`): 0..7 before stub 8, 0..15 for stubs 8..21, and from stub 22 the model's count (wp2-core
+# layout.rs StubRam::slots): 16 on the Watch Pro 2, 24 on the Watch 3 Pro
 SLOTS_OLD = 8
+SLOTS_STUB8 = 16
+SLOTS_MAX = 24
+STUB_MODEL_SLOTS = 22
 LOADER_SLOT = 0xFF
 STUB_SLOT = 0xFE  # INFO for it: the stub's version (docs/abi-1.4.md, "Stub version")
 INFO, BEGIN, DATA, END, DELETE = 0x90A0, 0x90A1, 0x90A2, 0x90A3, 0x90A4
@@ -18,6 +22,7 @@ INFO, BEGIN, DATA, END, DELETE = 0x90A0, 0x90A1, 0x90A2, 0x90A3, 0x90A4
 MODEL_WP2, MODEL_WP3 = 1, 2
 DATA_OPCODES = {MODEL_WP2: DATA, MODEL_WP3: 0x90A9}
 MODEL_NAMES = {MODEL_WP2: "wp2", MODEL_WP3: "wp3"}
+MODEL_SLOTS = {MODEL_WP2: 16, MODEL_WP3: 24}  # wp2-core model.rs app_slots
 PUSH, PUSH_WIDGET, PUSH_BLOB = 0x90A8, 0, 1  # stub 8, docs/widget-push.md
 
 
@@ -98,8 +103,11 @@ async def stub(s) -> Stub:
 
 
 def slots(stub: Stub) -> int:
-    """App slots the stub takes: INFO/BEGIN/DELETE of 8..15 answer BAD_REQUEST before stub 8."""
-    return SLOTS if stub.version >= 8 else SLOTS_OLD
+    """App slots the stub takes: INFO/BEGIN/DELETE of 8..15 answer BAD_REQUEST before stub 8, of 16..23 before stub 22
+    on a Watch 3 Pro and on every Watch Pro 2."""
+    if stub.version >= STUB_MODEL_SLOTS:
+        return MODEL_SLOTS[stub.model]
+    return SLOTS_STUB8 if stub.version >= 8 else SLOTS_OLD
 
 
 async def listing(s, count: int | None = None) -> dict[int, Header]:
@@ -131,6 +139,9 @@ async def install(s, data: bytes, slot: int | None = None) -> int:
         data = package.strip_trailer(data)  # an older stub refuses the extra bytes; it draws no icons anyway
     if pkg.kind == package.KIND_LOADER:
         slot = LOADER_SLOT
+    elif slot is not None and slot >= slots(st):
+        raise ValueError(f"slot {slot} is past this watch's {slots(st)} app slots "
+                         f"({MODEL_NAMES[st.model]} stub {st.version})")
     elif slot is None:
         count = slots(st)
         used = await listing(s, count)

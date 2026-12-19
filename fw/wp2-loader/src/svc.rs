@@ -295,13 +295,13 @@ pub fn file(cmd: wp2_core::lvcmd::FileCmd, batch: (*mut u8, usize)) -> i32 {
         FileCmd::Read { name, .. } | FileCmd::Write { name, .. } | FileCmd::Delete { name } => name,
         FileCmd::Emoji { .. } => b"emoji",
     };
-    // "/NAND:/wp2apps/" + slot hex + "_" + name + NUL
+    // "/NAND:/wp2apps/" + the slot's name (layout::slot_name) + "_" + name + NUL
     let mut path = [0u8; 48];
     let dir = &wp2_core::layout::DIR[..wp2_core::layout::DIR.len() - 1];
     path[..dir.len()].copy_from_slice(dir);
     let mut n = dir.len();
     path[n] = b'/';
-    path[n + 1] = b"0123456789ABCDEF"[usize::from(slot & 15)];
+    path[n + 1] = wp2_core::layout::slot_name(slot);
     path[n + 2] = b'_';
     n += 3;
     path[n..n + name.len()].copy_from_slice(name);
