@@ -3,11 +3,12 @@
 // Watch 3 Pro (jx402_08 1.0.1.77): the watch face guard (wp2-core wfguard.rs), a row per installed app and an "Apps"
 // entry in the stock app list (applist.rs), and the stub's view `model::WP3.menu_view` (menu.rs). `wp2apps firmware
 // --model wp3` appends this at 0x102BD280, points the stock's calls and app-list update slots at the header's hooks
-// and adds a view-table record for the view (src/wp2apps/firmware.py, GUARD_WP3, WP3_APPLIST, add_stub_wp3). Version 3 adds the boot hook
+// and adds a view-table record for the view (src/wp2apps/firmware.py, GUARD_WP3, WP3_APPLIST, add_stub_wp3). Version 4 adds the goal buzz (goal.rs). Version 3 adds the boot hook
 // (StubRam in the top 4 KiB of the ResFbHeap, which the patch shrinks by that much) and the install channel (ble.rs).
 mod applist;
 mod ble;
 mod fs;
+mod goal;
 mod menu;
 
 use core::ffi::c_void;
@@ -36,6 +37,10 @@ pub struct Header {
     boot: unsafe extern "C" fn(),
     /// version 3: replaces `bl read_payload` at `ble_call` (ble.rs)
     ble: unsafe extern "C" fn(),
+    /// version 4: goal buzz (goal.rs): type 5's create and destroy in the widget type table, and its tap handler
+    goal_create: extern "C" fn(*mut u8) -> i32,
+    goal_destroy: extern "C" fn(*mut u8) -> i32,
+    goal_click: extern "C" fn(*mut u8),
 }
 
 unsafe impl Sync for Header {}
@@ -44,7 +49,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 3,
+    version: 4,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -56,6 +61,9 @@ pub static HEADER: Header = Header {
     view_name: &menu::NAME,
     boot: wp3_boot,
     ble: ble::wp3_ble_default,
+    goal_create: goal::wp3_goal_create,
+    goal_destroy: goal::wp3_goal_destroy,
+    goal_click: goal::wp3_goal_click,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;

@@ -204,6 +204,13 @@ pub struct StubRam {
     pub swipe_backs: u32,
     // stub 18: the stack's previous view, created under the dragged one (underlay.rs)
     pub swipe_under: crate::underlay::Under,
+    // Watch 3 Pro goal buzz (stub header version 4, goal.rs): the type 5 widget states that opted in, the rhythm's
+    // lv_timer, where it is (step, ticks left) and the strength last sent to the chip. Zeroed at boot like the rest
+    pub goal_widgets: [u32; crate::goal::WIDGETS],
+    pub goal_timer: u32,
+    pub goal_step: u8,
+    pub goal_sent: u8,
+    pub goal_left: u16,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"

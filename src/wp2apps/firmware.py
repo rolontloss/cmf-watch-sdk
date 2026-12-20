@@ -99,7 +99,9 @@ WP3_STUB_HEADER = struct.Struct("<4sI5I")
 WP3_STUB_HEADER_V2 = struct.Struct("<4sI9I")
 # version 3 adds the boot hook (StubRam) and the install channel's hook (firmwares/fmc/wp3-stub ble.rs)
 WP3_STUB_HEADER_V3 = struct.Struct("<4sI11I")
-WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3}
+# version 4: + the goal buzz hooks (type 5's create, destroy and tap handler; firmwares/fmc/wp3-stub/src/goal.rs)
+WP3_STUB_HEADER_V4 = struct.Struct("<4sI14I")
+WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3, 4: WP3_STUB_HEADER_V4}
 # ResFbHeap size in three literal slots (model.rs heap_literals); the stub's StubRam takes its top 4 KiB
 WP3_HEAP_LITERALS = (0x1019C654, 0x1019C700, 0x1019C76C)
 WP3_HEAP_OLD = 0x636B00
@@ -117,6 +119,9 @@ WP3_VIEW_END_LITERALS = (0x101A1308, 0x101A3198)
 WP3_VIEW_RECORD = struct.Struct("<IIIHHHH")
 # model.rs menu_view: a free wake-lock id (0x118..0x146 are msgbox and wake ids), the loader's lock later
 WP3_VIEW_ID = 0x147
+# goal buzz (docs/recon.md, "Goal buzz"): entry 5 (type 5, Briqbot's clips) of the widget type table 0x1022082C,
+# its create and destroy words, and the create's literal of the tap handler (each the only reference to its value)
+WP3_GOAL_SITES = ((0x102208A8, 0x100D7F25), (0x102208AC, 0x101D5C4D), (0x100D7FAC, 0x101D5C1F))
 GUARD_WP3 = (
     (0x100D6E20, 0x101D5A02, WF_BOOT),
     (0x100A5D84, 0x100D577C, WF_SAVED),
@@ -501,7 +506,8 @@ def patch_wp3(app: bytes, stub: bytes, *, label: str | None = None) -> bytes:
 def add_stub_wp3(out: bytearray, stub: bytes) -> None:
     """Version 1: the guard only. Version 2: also the app-list update slots and the stub's view, whose record goes
     into a copy of the view table after the stub (the stock literals are repointed at the copy, as on WP2).
-    Version 3: also the boot hook with the ResFbHeap shrunk by StubRam, and the BLE default-branch hook."""
+    Version 3: also the boot hook with the ResFbHeap shrunk by StubRam, and the BLE default-branch hook.
+    Version 4: also the goal buzz: type 5's create/destroy table words and its tap handler literal (WP3_GOAL_SITES)."""
     if len(stub) < WP3_STUB_HEADER.size:
         raise ValueError("bad stub header")
     magic, version = struct.unpack_from("<4sI", stub)
@@ -544,11 +550,13 @@ def add_stub_wp3(out: bytearray, stub: bytes) -> None:
         put(out, slot, struct.pack("<I", stock), struct.pack("<I", hook))
     put_guard(out, GUARD_WP3, guard)
     if hooks:
-        boot, ble = hooks
+        boot, ble = hooks[:2]
         for lit in WP3_HEAP_LITERALS:
             put(out, lit, struct.pack("<I", WP3_HEAP_OLD), struct.pack("<I", WP3_HEAP_NEW))
         put(out, WP3_BOOT_CALL, thumb_bl(WP3_BOOT_CALL, WP3_STOCK_HEAP_INIT), thumb_bl(WP3_BOOT_CALL, boot & ~1))
         put(out, WP3_BLE_CALL, thumb_bl(WP3_BLE_CALL, WP3_STOCK_BLE_READ), thumb_bl(WP3_BLE_CALL, ble & ~1))
+    for (site, stock), hook in zip(WP3_GOAL_SITES, hooks[2:5]):
+        put(out, site, struct.pack("<I", stock), struct.pack("<I", hook))
 
 
 def add_label(out: bytearray, stock: bytes, name: str) -> str:
