@@ -55,7 +55,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 23 = Watch 3 Pro widget cards and app pages: the app widget (wgt_reg 0x18 in a relocated table), page views
 //      0x151 + slot, PUSH for all 24 slots, long press in the stock app list opens the loader's sheet; the Watch Pro 2
 //      stub is unchanged
-pub const STUB_VERSION: u32 = 23;
+// 24 = the `code` widget record (widget.rs T_CODE): a card in the app's own two colours with a square code (a QR)
+//      and its lines, on both watches; Watch 3 Pro: the full-size app widget (wgt_reg 0x19, 374x374, a card of its
+//      own) for apps that declare `F_WIDGET_FULL`, where a `code` record is a round card; stub header version 6
+pub const STUB_VERSION: u32 = 24;
 // this build's stub takes the model's slot count
 const _: () = assert!(STUB_VERSION >= STUB_MODEL_SLOTS);
 /// the Watch 3 Pro's first stub with widget cards and app pages (the loader's sheet offers them from this one on)

@@ -54,7 +54,7 @@ mod view {
     use core::ptr::addr_of_mut;
     use core::sync::atomic::Ordering;
     use crate::plat::map_key; use wp2_core::events::{escape_due, Event, BUTTON, CROWN, TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP};
-    use wp2_core::pkg::{F_PAGE, F_WIDGET};
+    use wp2_core::pkg::{F_PAGE, F_WIDGET, F_WIDGET_FULL};
     use crate::plat::stock::KEY_BACK;
 
     const PRELOAD: u32 = 2;
@@ -479,7 +479,8 @@ mod view {
         match answer {
             // ponytail: a full list (8 cards) just leaves it as it is
             ASK_WIDGET if cards_here() => {
-                cards::edit(model, |f, c| cards::toggle_widget(f, c, entry.slot).is_ok());
+                let full = entry.features & F_WIDGET_FULL != 0;
+                cards::edit(model, |f, c| cards::toggle_widget(f, c, entry.slot, full).is_ok());
                 return crate::cards_to_nor();
             }
             ASK_PAGE if cards_here() => {

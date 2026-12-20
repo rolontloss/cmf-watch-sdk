@@ -951,6 +951,9 @@ pub const WIDGET: u8 = 1;
 /// `app_features!` flag: the app can run as its own page next to the watch face (`Api::on_page`); the Apps menu
 /// offers "Add page".
 pub const PAGE: u8 = 2;
+/// `app_features!` flag, with [`WIDGET`]: the widget is a card of its own, the full size, on a watch that has one
+/// (the Watch 3 Pro from stub 24: 374 px, where a `code` record is a round card); elsewhere the wide tile.
+pub const WIDGET_FULL: u8 = 4;
 
 /// `app_features!` model: the app runs on the CMF Watch Pro 2.
 pub const MODEL_WP2: u8 = 1;

@@ -15,6 +15,34 @@ pub const VALUE: usize = 10;
 pub const COLUMN: usize = CAPTION + 1 + VALUE;
 pub const COLUMNS_AT: usize = 3;
 pub const NO_ICON: u8 = 0xFF;
+/// `code` (stub 24): paint:u16 ‖ ink:u16 ‖ side:u8 ‖ bits[56] ‖ title[20] ‖ line[13] ‖ line[16] ‖ line[16]. A square
+/// code of `side` modules (1..=21: a version 1 QR), row by row from the top left, the first module in a byte's top
+/// bit, 1 = dark; the tile is filled with `paint` (RGB565) and the lines are written in `ink`. The wide tile shows
+/// the code with the title and the first two lines next to it; the full tile (`cards::Fmt::app_widget_full`) is a
+/// circle with the title and the first line over the code and the other two under it.
+pub const T_CODE: u8 = 2;
+pub const CODE_SIDE_MAX: u8 = 21;
+pub const CODE_SIDE_AT: usize = 6;
+pub const CODE_BITS_AT: usize = 7;
+pub const CODE_BITS: usize = (CODE_SIDE_MAX as usize * CODE_SIDE_MAX as usize).div_ceil(8);
+pub const CODE_TITLE_AT: usize = CODE_BITS_AT + CODE_BITS;
+pub const CODE_TITLE: usize = 20;
+/// the three lines after the title
+pub const CODE_LINES: [usize; 3] = [13, 16, 16];
+pub const CODE_REC: usize = CODE_TITLE_AT + CODE_TITLE + CODE_LINES[0] + CODE_LINES[1] + CODE_LINES[2];
+/// where line `i` starts
+pub const fn code_line_at(i: usize) -> usize {
+    let mut at = CODE_TITLE_AT + CODE_TITLE;
+    let mut k = 0;
+    while k < i {
+        at += CODE_LINES[k];
+        k += 1;
+    }
+    at
+}
+/// the code's picture on the tile, and the white paper around it
+pub const CODE_PX: usize = 128;
+pub const CODE_PAPER: usize = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Card {
@@ -22,6 +50,8 @@ pub enum Card {
     Text(usize),
     /// n columns from `COLUMNS_AT`, `COLUMN` bytes each
     Columns(u8),
+    /// a `code` record, `CODE_REC` bytes
+    Code,
 }
 
 /// A text field: UTF-8, then at least one NUL and only NULs to its end.
@@ -45,6 +75,11 @@ pub fn card(rec: &[u8]) -> Option<Card> {
                 field(&c[..CAPTION]) && field(&c[CAPTION + 1..]) && (c[CAPTION] == NO_ICON || c[CAPTION] < ICONS_MAX)
             }))
         .then_some(Card::Columns(*n)),
+        [V2, T_CODE, f @ ..] => (f.len() == CODE_REC - 2
+            && (1..=CODE_SIDE_MAX).contains(&f[CODE_SIDE_AT - 2])
+            && field(&f[CODE_TITLE_AT - 2..CODE_TITLE_AT - 2 + CODE_TITLE])
+            && (0..3).all(|i| field(&f[code_line_at(i) - 2..code_line_at(i) - 2 + CODE_LINES[i]])))
+        .then_some(Card::Code),
         [V2, ..] => None,
         _ => (rec.len() == WIDGET_REC).then_some(Card::Text(0)),
     }
@@ -54,6 +89,7 @@ pub fn card(rec: &[u8]) -> Option<Card> {
 pub fn first_stub(template: u8) -> Option<u32> {
     match template {
         T_TEXT | T_COLUMNS => Some(10), // not 9: that is the watch face guard, without templates
+        T_CODE => Some(24),
         _ => None,
     }
 }
@@ -64,6 +100,28 @@ pub fn accepts(rec: &[u8], stub: u32) -> bool {
     match rec {
         [V2, t, ..] => first_stub(*t).is_some_and(|first| stub >= first) && card(rec).is_some(),
         _ => rec.len() == WIDGET_REC,
+    }
+}
+
+/// (paint, ink) of a `code` record `card` took
+pub fn code_colors(rec: &[u8]) -> (u16, u16) {
+    (u16::from_le_bytes([rec[2], rec[3]]), u16::from_le_bytes([rec[4], rec[5]]))
+}
+
+/// The picture of a `code` record `card` took: `CODE_PX`² CF 5 pixels (RGB565 low byte, high byte, alpha), white with
+/// the dark modules black, each as many whole pixels as fit, the code centred.
+pub fn code_pixels(rec: &[u8], px: &mut [u8]) {
+    let side = usize::from(rec[CODE_SIDE_AT]);
+    let module = CODE_PX / side;
+    let edge = (CODE_PX - side * module) / 2;
+    for (i, p) in px.chunks_exact_mut(3).take(CODE_PX * CODE_PX).enumerate() {
+        let (x, y) = (i % CODE_PX, i / CODE_PX);
+        let dark = x >= edge && y >= edge && {
+            let (mx, my) = ((x - edge) / module, (y - edge) / module);
+            let bit = my * side + mx;
+            mx < side && my < side && rec[CODE_BITS_AT + bit / 8] & (0x80 >> (bit % 8)) != 0
+        };
+        p.copy_from_slice(if dark { &[0, 0, 0xFF] } else { &[0xFF, 0xFF, 0xFF] });
     }
 }
 
@@ -115,6 +173,47 @@ mod tests {
         assert_eq!(card(&[0; 64]), Some(Card::Text(0)));
         assert_eq!(card(&[b'a'; 63]), None);
         assert_eq!(card(&[b'a'; 65]), None);
+    }
+
+    fn code(side: u8, title: &[u8]) -> Vec<u8> {
+        let mut r = vec![0u8; CODE_REC];
+        r[..CODE_BITS_AT].copy_from_slice(&[V2, T_CODE, 0x71, 0x7C, 0x04, 0x21, side]);
+        r[CODE_BITS_AT] = 0xA0; // modules (0,0) and (2,0)
+        r[CODE_TITLE_AT..CODE_TITLE_AT + title.len()].copy_from_slice(title);
+        r[code_line_at(0)..code_line_at(0) + 6].copy_from_slice(b"Expert");
+        r
+    }
+
+    #[test]
+    fn code_card() {
+        let r = code(21, b"Jordan");
+        assert_eq!((r.len(), CODE_REC, code_line_at(2)), (128, 128, 112));
+        assert_eq!(card(&r), Some(Card::Code));
+        assert_eq!(code_colors(&r), (0x7C71, 0x2104));
+        assert!(accepts(&r, 24) && !accepts(&r, 23), "stub 24 draws it, 23 does not");
+        let mut px = vec![0u8; CODE_PX * CODE_PX * 3];
+        code_pixels(&r, &mut px);
+        fn at(px: &[u8], x: usize, y: usize) -> Vec<u8> {
+            px[(y * CODE_PX + x) * 3..][..3].to_vec()
+        }
+        let (dark, white) = (vec![0, 0, 255], vec![255; 3]);
+        // 6 px a module, one pixel of edge
+        assert_eq!([at(&px, 1, 1), at(&px, 6, 6), at(&px, 13, 1), at(&px, 18, 6)], [dark.clone(), dark.clone(), dark.clone(), dark.clone()]);
+        assert_eq!([at(&px, 0, 0), at(&px, 7, 1), at(&px, 19, 1), at(&px, 127, 127)], [white.clone(), white.clone(), white.clone(), white.clone()]);
+        // a smaller code: bigger modules, centred
+        let r = code(4, b"");
+        code_pixels(&r, &mut px);
+        assert_eq!([at(&px, 0, 0), at(&px, 31, 31), at(&px, 64, 1), at(&px, 95, 31)], [dark.clone(), dark.clone(), dark.clone(), dark.clone()]);
+        assert_eq!([at(&px, 32, 1), at(&px, 96, 1), at(&px, 1, 32)], [white.clone(), white.clone(), white]);
+        for bad in [code(0, b""), code(22, b""), code(21, &[b'a'; 20]), code(21, &[0xFF]), r[..127].to_vec(), [&r[..], &[0]].concat()] {
+            assert_eq!(card(&bad), None);
+        }
+        let mut open = code(21, b"");
+        open[CODE_REC - 1] = b'x';
+        assert_eq!(card(&open), None, "the last line needs its NUL");
+        let mut run_on = code(21, b"");
+        run_on[code_line_at(1) - 1] = b'x';
+        assert_eq!(card(&run_on), None, "each line needs its own NUL");
     }
 
     #[test]

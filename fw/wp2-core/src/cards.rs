@@ -18,6 +18,8 @@ pub struct Fmt {
     param_u16: bool,
     /// the stub's widget: wgt_reg id `Model::wgt_free_id`; param 0 = Apps, slot + 1 = that app
     pub app_widget: u8,
+    /// the same widget as a card of its own, the full size (Watch 3 Pro: class 4, 374x374); None = the model has none
+    pub app_widget_full: Option<u8>,
     /// view ids `page_view + slot`: the app in that slot as a whole page (`Model::page_view_base`)
     pub page_view: u16,
     /// app slots with a page view (`Model::app_slots`)
@@ -38,6 +40,7 @@ pub const WP2: Fmt = Fmt {
     param: 1,
     param_u16: false,
     app_widget: 0x40,
+    app_widget_full: None,
     page_view: 0xF8,
     // stub 8's 16: views 0xF8..0x107 (0x108 on is not checked against the stock view table)
     slots: 16,
@@ -57,6 +60,7 @@ pub const WP3: Fmt = Fmt {
     param: 6,
     param_u16: true,
     app_widget: 0x18,
+    app_widget_full: Some(0x19),
     page_view: 0x151,
     slots: 24,
     mapped: true,
@@ -158,7 +162,10 @@ fn app_widget_at(f: &Fmt, c: &[u8], i: usize, slot: u8) -> Option<usize> {
     if e[0] != WIDGETS {
         return None;
     }
-    (0..usize::from(e[2]).min(MAX_WIDGETS)).find(|&k| widget(f, e, k) == (f.app_widget, u16::from(slot) + 1))
+    (0..usize::from(e[2]).min(MAX_WIDGETS)).find(|&k| {
+        let (id, param) = widget(f, e, k);
+        (id == f.app_widget || Some(id) == f.app_widget_full) && param == u16::from(slot) + 1
+    })
 }
 
 pub fn has_widget(f: &Fmt, c: &[u8], slot: u8) -> bool {
@@ -171,8 +178,9 @@ pub fn has_page(f: &Fmt, c: &[u8], slot: u8) -> bool {
 
 /// Adds the app's widget (to the last card that holds only app widgets and has room, else a new card at the end; on
 /// the Watch 3 Pro, where the end is next to the face, before the app page there, so the page stays next to the
-/// face), or removes it (and its card once empty). Ok(true) = now shown.
-pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
+/// face), or removes it (and its card once empty). `full`: the app asks for a card of its own, the full size; on a
+/// model without one it gets the wide widget. Ok(true) = now shown.
+pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8, full: bool) -> Result<bool, Full> {
     for i in 0..len(f, c) {
         if let Some(k) = app_widget_at(f, c, i, slot) {
             let e = entry(f, c, i);
@@ -184,7 +192,8 @@ pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
         }
     }
     let n = len(f, c);
-    let last = (0..n).rev().find(|&i| {
+    let id = if full { f.app_widget_full.unwrap_or(f.app_widget) } else { f.app_widget };
+    let last = (0..n).rev().filter(|_| id == f.app_widget).find(|&i| {
         let e = &c[i * f.entry..(i + 1) * f.entry];
         e[0] == WIDGETS && e[2] < PER_CARD && (0..usize::from(e[2])).all(|k| widget(f, e, k).0 == f.app_widget)
     });
@@ -202,7 +211,7 @@ pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
     };
     let e = entry(f, c, i);
     let k = usize::from(e[2]);
-    set_widget(f, e, k, f.app_widget, u16::from(slot) + 1);
+    set_widget(f, e, k, id, u16::from(slot) + 1);
     e[2] += 1;
     Ok(true)
 }
@@ -231,7 +240,7 @@ pub fn toggle_page(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
 pub fn forget(f: &Fmt, c: &mut [u8], slot: u8) -> bool {
     let mut changed = false;
     while has_widget(f, c, slot) {
-        let _ = toggle_widget(f, c, slot);
+        let _ = toggle_widget(f, c, slot, false);
         changed = true;
     }
     if has_page(f, c, slot) {
@@ -318,19 +327,40 @@ mod tests {
     }
 
     #[test]
+    fn a_full_widget_is_a_card_of_its_own() {
+        let f = &WP3;
+        let mut c = vec![0u8; f.bytes];
+        assert_eq!(toggle_widget(f, &mut c, 2, false), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 0, true), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 5, false), Ok(true));
+        // the wide ones share the first card, the full one has the second
+        assert_eq!((c[0], c[2], c[f.entry], c[f.entry + 2], c[f.entry + f.rec_at + f.id]), (WIDGETS, 2, WIDGETS, 1, 0x19));
+        assert!(has_widget(f, &c, 0) && has_widget(f, &c, 2) && has_widget(f, &c, 5));
+        assert_eq!(toggle_widget(f, &mut c, 0, true), Ok(false));
+        assert!(!has_widget(f, &c, 0) && len(f, &c) == 1);
+        assert_eq!(toggle_widget(f, &mut c, 0, true), Ok(true));
+        assert!(forget(f, &mut c, 0) && !has_widget(f, &c, 0));
+        // the Watch Pro 2 has no full size: the wide widget
+        let f = &WP2;
+        let mut c = vec![0u8; f.bytes];
+        assert_eq!(toggle_widget(f, &mut c, 1, true), Ok(true));
+        assert_eq!(c[f.rec_at + f.id], f.app_widget);
+    }
+
+    #[test]
     fn widgets_fill_cards_two_at_a_time() {
         let f = &WP2;
         let mut c = cards(&[&[VIEW, 0, 0xB2, 0], &[WIDGETS, 0, 1, 0x19, 0]]);
-        assert_eq!(toggle_widget(f, &mut c, 2), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 2, false), Ok(true));
         assert_eq!(&c[24..29], &[WIDGETS, 0, 1, 0x40, 3], "a stock widget card is not shared");
-        assert_eq!(toggle_widget(f, &mut c, 0), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 0, false), Ok(true));
         assert_eq!(&c[24..31], &[WIDGETS, 0, 2, 0x40, 3, 0x40, 1]);
-        assert_eq!(toggle_widget(f, &mut c, 5), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 5, false), Ok(true));
         assert_eq!(&c[36..41], &[WIDGETS, 0, 1, 0x40, 6]);
         assert!(has_widget(f, &c, 0) && has_widget(f, &c, 5) && !has_widget(f, &c, 1));
-        assert_eq!(toggle_widget(f, &mut c, 2), Ok(false));
+        assert_eq!(toggle_widget(f, &mut c, 2, false), Ok(false));
         assert_eq!(&c[24..31], &[WIDGETS, 0, 1, 0x40, 1, 0, 0]);
-        assert_eq!(toggle_widget(f, &mut c, 0), Ok(false));
+        assert_eq!(toggle_widget(f, &mut c, 0, false), Ok(false));
         assert_eq!(&c[24..29], &[WIDGETS, 0, 1, 0x40, 6], "empty card removed, the rest packed");
         assert!(c[36..0x60].iter().all(|&b| b == 0));
         assert_eq!(c[0x60], 1, "wrap byte kept");
@@ -357,7 +387,7 @@ mod tests {
         let f = &WP2;
         let mut c = cards(&[&[VIEW, 0, 1, 0][..]; 8]);
         assert_eq!(toggle_page(f, &mut c, 0), Err(Full));
-        assert_eq!(toggle_widget(f, &mut c, 0), Err(Full));
+        assert_eq!(toggle_widget(f, &mut c, 0, false), Err(Full));
         let mut c = cards(&[&[VIEW, 0, 0xF8, 0], &[WIDGETS, 0, 2, 0x40, 1, 0x40, 2]]);
         assert!(forget(f, &mut c, 0));
         assert_eq!(&c[..5], &[WIDGETS, 0, 1, 0x40, 2]);
@@ -427,9 +457,9 @@ mod tests {
     fn wp3_layout() {
         let f = &WP3;
         let mut c = wp3(&[(WIDGETS, &[(1, 0), (2, 0), (3, 0), (4, 0)]), (VIEW, &[(0, 0x10A)])]);
-        assert_eq!(toggle_widget(f, &mut c, 14), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 14, false), Ok(true));
         assert_eq!(c, wp3(&[(WIDGETS, &[(1, 0), (2, 0), (3, 0), (4, 0)]), (VIEW, &[(0, 0x10A)]), (WIDGETS, &[(0x18, 15)])]));
-        assert_eq!(toggle_widget(f, &mut c, 23), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 23, false), Ok(true));
         assert_eq!(c[72 + 7 + 8], 0x18);
         assert_eq!(&c[72 + 10 + 8..72 + 12 + 8], &[24, 0]);
         assert!(has_widget(f, &c, 14) && has_widget(f, &c, 23) && !has_widget(f, &c, 0));
@@ -438,7 +468,7 @@ mod tests {
         assert!(has_page(f, &c, 14));
         assert!(forget(f, &mut c, 14));
         assert_eq!(c, wp3(&[(WIDGETS, &[(1, 0), (2, 0), (3, 0), (4, 0)]), (VIEW, &[(0, 0x10A)]), (WIDGETS, &[(0x18, 24)])]));
-        assert_eq!(toggle_widget(f, &mut c, 23), Ok(false));
+        assert_eq!(toggle_widget(f, &mut c, 23, false), Ok(false));
         assert_eq!(c, wp3(&[(WIDGETS, &[(1, 0), (2, 0), (3, 0), (4, 0)]), (VIEW, &[(0, 0x10A)])]));
         assert_eq!(c[0x120], 1, "wrap byte kept");
     }
@@ -452,7 +482,7 @@ mod tests {
         let stock = wp3(&mapped);
         let mut c = stock;
         assert_eq!(len(f, &c), 6);
-        assert_eq!(toggle_widget(f, &mut c, 0), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 0, false), Ok(true));
         assert_eq!(&c[..6 * 36], &stock[..6 * 36], "the stock cards stay");
         assert_eq!(&c[6 * 36..6 * 36 + 12], &[WIDGETS, 0, 1, 0, 0, 0, 0, 0x18, 0, 0, 1, 0]);
         assert_eq!(toggle_page(f, &mut c, 0), Ok(true));
@@ -462,10 +492,10 @@ mod tests {
         assert_eq!(c, stock);
         // a new widget card goes before the page, so the page stays next to the face
         assert_eq!(toggle_page(f, &mut c, 0), Ok(true));
-        assert_eq!(toggle_widget(f, &mut c, 2), Ok(true));
+        assert_eq!(toggle_widget(f, &mut c, 2, false), Ok(true));
         assert_eq!(&c[6 * 36..6 * 36 + 12], &[WIDGETS, 0, 1, 0, 0, 0, 0, 0x18, 0, 0, 3, 0]);
         assert_eq!(&c[7 * 36..7 * 36 + 4], &[VIEW, 0, 0x51, 0x01]);
-        assert_eq!(toggle_widget(f, &mut c, 2), Ok(false));
+        assert_eq!(toggle_widget(f, &mut c, 2, false), Ok(false));
         assert_eq!(&c[6 * 36..6 * 36 + 4], &[VIEW, 0, 0x51, 0x01], "the emptied card goes, the page moves up");
         assert_eq!(toggle_page(f, &mut c, 0), Ok(false));
         assert_eq!(c, stock);
@@ -482,7 +512,7 @@ mod tests {
         prune(f, &mut c, |id| id != 0x18, |_| true);
         assert_eq!(c, wp3(&[(WIDGETS, &[(1, 0), (9, 0)])]));
         let mut c = wp3(&[(VIEW, &[(0u8, 0x105u16)][..]); 8]);
-        assert_eq!(toggle_widget(f, &mut c, 0), Err(Full));
+        assert_eq!(toggle_widget(f, &mut c, 0, false), Err(Full));
         assert_eq!(toggle_page(f, &mut c, 0), Err(Full));
     }
 }

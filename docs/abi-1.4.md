@@ -434,6 +434,10 @@ can't be read back. So the stub answers its own release:
   `0x151 + slot`. PUSH answers on that model as on the Watch Pro 2 (it answered NoApp, 7, for every slot before), for
   slots `0..23`; `StubRam` grows by `push_more` (8 more PUSH clocks). The loader's long-press sheet offers "Add
   widget" / "Add page" on a Watch 3 Pro only with stub 23 or later (`layout::STUB_WP3_CARDS`).
+- Stub 24 (no ABI bump): the `code` widget record on both watches (a card in the app's two colours with a square
+  code and four lines, `docs/widget-push.md`), and on the Watch 3 Pro the full-size app widget: an app that declares
+  `WIDGET_FULL` gets a 374 px card of its own (`wgt_reg` id `0x19`, stub header version 6), where a `code` record is
+  a round card. The loader takes a `code` record only on stub 24 or later (`widget::first_stub`), `-22` before.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

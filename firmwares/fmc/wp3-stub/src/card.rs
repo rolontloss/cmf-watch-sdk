@@ -10,7 +10,10 @@ use core::ptr::null_mut;
 use wp2_core::layout::{slot_path, widget_path, WIDGET_REC, WIDGET_TITLE};
 use wp2_core::model::WP3 as M;
 use wp2_core::pkg::{file_size, parse_header, HEADER_SIZE};
-use wp2_core::widget::{card, icon_at, trailer_head, Card, CAPTION, COLUMN, COLUMNS_AT, ICON_SIDE, REC_MAX, TRAILER_HEAD};
+use wp2_core::widget::{
+    card, code_colors, code_line_at, code_pixels, icon_at, trailer_head, Card, CAPTION, CODE_PAPER, CODE_PX, CODE_TITLE_AT,
+    COLUMN, COLUMNS_AT, ICON_SIDE, REC_MAX, TRAILER_HEAD,
+};
 
 use crate::applist::{icon_block, image_block, ImgDsc};
 use crate::fs::{self, File};
@@ -31,6 +34,9 @@ const STYLE_BORDER_COLOR: u32 = 0x30;
 const STYLE_BORDER_WIDTH: u32 = 0x32;
 const STYLE_TEXT_COLOR: u32 = 0x55;
 const STYLE_TEXT_FONT: u32 = 0x57;
+const STYLE_TEXT_ALIGN: u32 = 0x5B;
+/// `LV_TEXT_ALIGN_CENTER`
+const CENTER: u32 = 2;
 const LONG_DOT: u32 = 1;
 /// `LV_SIZE_CONTENT`, `LV_RADIUS_CIRCLE`, `LV_ALIGN_OUT_RIGHT_TOP`, `LV_OBJ_FLAG_CLICKABLE` and `_SCROLLABLE`
 const CONTENT: i32 = 0x2000_07D1;
@@ -103,6 +109,25 @@ const OBJS: usize = 20;
 const TITLE_OBJS: usize = 5;
 /// objects per column: caption, icon, value, ring, the value's rest
 const PER_COLUMN: usize = 5;
+
+/// size class 4: a card of its own, 374x374
+const FULL: u8 = 4;
+const FULL_SIDE: i32 = 374;
+
+/// The same widget the full size, for apps that declare `F_WIDGET_FULL` (`cards::Fmt::app_widget_full`): a `code`
+/// record is a round card there (`code_full`), anything else is drawn as on the wide tile.
+pub static WIDGET_FULL: WgtReg = WgtReg {
+    id: wp2_core::cards::WP3.app_widget_full.unwrap(),
+    class: FULL,
+    state: size_of::<State>() as u16,
+    scene: 0,
+    tap,
+    delete,
+    create,
+    update,
+    focus,
+    reload,
+};
 
 pub static WIDGET: WgtReg = WgtReg {
     id: M.wgt_free_id.unwrap() as u8,
@@ -299,6 +324,8 @@ extern "C" fn create(ctx: *mut Ctx) -> i32 {
     let n = read_upto(&widget_path(slot), &mut rec);
     match card(&rec[..n]) {
         Some(Card::Columns(k)) => columns(s, ctx.obj, &mut rec, k, &pkg, trailer, icons),
+        Some(Card::Code) if ctx.id == u16::from(WIDGET_FULL.id) => code_full(s, ctx.obj, &rec),
+        Some(Card::Code) => code(s, ctx.obj, &rec),
         Some(Card::Text(at)) => {
             rec[at + WIDGET_TITLE - 1] = 0; // v1 fields are not checked: as on the Watch Pro 2 before stub 10
             rec[at + WIDGET_REC] = 0;
@@ -353,6 +380,80 @@ fn columns(s: &mut State, obj: Obj, rec: &mut [u8], k: u8, pkg: &[u8], trailer: 
         }
         degree_label(&mut objs[2..5], obj, value, &mut col[CAPTION + 1..], WHITE, x, 116 + dy, stride, 44, RING_24);
     }
+}
+
+/// A `code` record: the tile in the record's paint, the code on white paper at the left, and right of it the title in
+/// font32M, a line in font24M under it and a line in font32M at the bottom, all in the record's ink.
+fn code(s: &mut State, obj: Obj, rec: &[u8]) {
+    let (paint, ink) = code_colors(rec);
+    style(obj, STYLE_BG_COLOR, paint.into());
+    let big = open_font(s, 0, M.font_32m);
+    let small = open_font(s, 1, M.font_24m);
+    let (paper, px) = (CODE_PAPER as i32, CODE_PX as i32);
+    let pad = (H - paper) / 2;
+    s.objs[0] = sheet(obj, pad, pad, paper);
+    if let Some((block, dsc, _)) = image_block(CODE_PX, 0, |out| {
+        code_pixels(rec, out);
+        true
+    }) {
+        s.blocks[0] = block;
+        s.objs[1] = image(obj, dsc, pad + (paper - px) / 2, pad + (paper - px) / 2, px);
+    }
+    let (x, lh) = (pad + paper + 16, line(big));
+    let w = W - x - 12;
+    s.objs[2] = label(obj, big, rec[CODE_TITLE_AT..].as_ptr(), ink.into(), x, 24, w, lh);
+    s.objs[3] = label(obj, small, rec[code_line_at(0)..].as_ptr(), ink.into(), x, 24 + lh + 2, w, line(small));
+    s.objs[4] = label(obj, big, rec[code_line_at(1)..].as_ptr(), ink.into(), x, H - 24 - lh, w, lh);
+}
+
+/// A `code` record on the full tile: a circle in the record's paint, the title in font32M and the first line in
+/// font24M over the code on its white paper, the second line in font32M and the third in font24M under it, all
+/// centred and in the record's ink.
+fn code_full(s: &mut State, obj: Obj, rec: &[u8]) {
+    let (paint, ink) = code_colors(rec);
+    style(obj, STYLE_BG_COLOR, paint.into());
+    style(obj, STYLE_RADIUS, CIRCLE);
+    let big = open_font(s, 0, M.font_32m);
+    let small = open_font(s, 1, M.font_24m);
+    let (paper, px) = (CODE_PAPER as i32, CODE_PX as i32);
+    let (left, top) = ((FULL_SIDE - paper) / 2, 108);
+    s.objs[0] = sheet(obj, left, top, paper);
+    if let Some((block, dsc, _)) = image_block(CODE_PX, 0, |out| {
+        code_pixels(rec, out);
+        true
+    }) {
+        s.blocks[0] = block;
+        s.objs[1] = image(obj, dsc, left + (paper - px) / 2, top + (paper - px) / 2, px);
+    }
+    let (lh, sh) = (line(big), line(small));
+    // each line as wide as the circle is there
+    let rows = [(CODE_TITLE_AT, big, top - 6 - sh - lh, lh, 230), (code_line_at(0), small, top - 6 - sh, sh, 270),
+                (code_line_at(1), big, top + paper + 6, lh, 270), (code_line_at(2), small, top + paper + 6 + lh, sh, 220)];
+    for (i, (at, font, y, h, w)) in rows.into_iter().enumerate() {
+        let text = label(obj, font, rec[at..].as_ptr(), ink.into(), (FULL_SIDE - w) / 2, y, w, h);
+        if !text.is_null() {
+            style(text, STYLE_TEXT_ALIGN, CENTER);
+        }
+        s.objs[2 + i] = text;
+    }
+}
+
+/// A white rounded square that takes no touch: the paper under a code. Its own function, as `ring_after`.
+#[inline(never)]
+fn sheet(parent: Obj, x: i32, y: i32, side: i32) -> Obj {
+    let sheet = stock!(M.lv_obj_create, fn(Obj) -> Obj)(parent);
+    if sheet.is_null() {
+        return sheet;
+    }
+    stock!(M.lv_obj_clear_flag, fn(Obj, u32) -> ())(sheet, CLICKABLE | SCROLLABLE);
+    stock!(M.lv_obj_add_flag, fn(Obj, u32) -> ())(sheet, EVENT_BUBBLE);
+    stock!(M.lv_obj_set_pos, fn(Obj, i32, i32) -> ())(sheet, x, y);
+    stock!(M.lv_obj_set_size, fn(Obj, i32, i32) -> ())(sheet, side, side);
+    style(sheet, STYLE_RADIUS, 12);
+    style(sheet, STYLE_BG_COLOR, WHITE);
+    style(sheet, STYLE_BG_OPA, 255);
+    style(sheet, STYLE_BORDER_WIDTH, 0);
+    sheet
 }
 
 /// param 0: the Apps icon and "Apps"
