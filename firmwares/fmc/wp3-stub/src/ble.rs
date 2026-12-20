@@ -330,7 +330,8 @@ fn write_record(path: &[u8], data: &[u8]) -> Status {
     if fs::open(&mut file, path, fs::WRITE | fs::CREATE) < 0 {
         return Status::Io;
     }
-    let ok = fs::write(&mut file, data) == data.len() as i32;
+    // synced: a closed record was not on the NAND after a hard reset (port.rs `sync`)
+    let ok = fs::write(&mut file, data) == data.len() as i32 && fs::sync(&mut file) == 0;
     if fs::close(&mut file) < 0 || !ok {
         fs::unlink(path);
         return Status::Io;

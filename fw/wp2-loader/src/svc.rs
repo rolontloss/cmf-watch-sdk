@@ -183,7 +183,8 @@ fn write_widget(slot: u8, rec: &[u8]) -> i32 {
     if fs::open(&mut file, &path, fs::WRITE | fs::CREATE) < 0 {
         return E_IO;
     }
-    let ok = fs::write(&mut file, rec) == rec.len() as i32;
+    // synced as the stub's PUSH: a closed record was not on the NAND after a hard reset (port.rs `sync`)
+    let ok = fs::write(&mut file, rec) == rec.len() as i32 && fs::sync(&mut file) == 0;
     if fs::close(&mut file) < 0 || !ok { E_IO } else { 0 }
 }
 

@@ -109,6 +109,13 @@ mod target {
         f(file)
     }
 
+    /// fs_sync: the file's data and the fs state to the medium. Close alone left a small record off the NAND across a
+    /// hard reset (emulator, stub 23 PUSH), so every record a card reads is synced before its close
+    pub fn sync(m: &Model, file: &mut File) -> i32 {
+        let f: extern "C" fn(*mut File) -> i32 = unsafe { transmute(m.fs_sync as usize) };
+        f(file)
+    }
+
     pub fn unlink(m: &Model, path: &[u8]) -> i32 {
         if !terminated(path) {
             return E_BAD;

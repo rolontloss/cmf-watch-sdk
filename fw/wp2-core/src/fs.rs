@@ -1,6 +1,6 @@
 // Zephyr fs calls of the stock image. Paths must be NUL-terminated.
 use crate::layout::E_BAD;
-use crate::stock::{FS_CLOSE, FS_FIND_MOUNT, FS_OPEN, FS_READ, FS_RENAME, FS_SEEK, FS_UNLINK, FS_WRITE};
+use crate::stock::{FS_CLOSE, FS_FIND_MOUNT, FS_OPEN, FS_READ, FS_RENAME, FS_SEEK, FS_SYNC, FS_UNLINK, FS_WRITE};
 use core::mem::transmute;
 
 pub type File = [u8; 0x2C];
@@ -42,6 +42,11 @@ pub fn seek(file: &mut File, offset: u32) -> i32 {
 
 pub fn close(file: &mut File) -> i32 {
     let f: extern "C" fn(*mut File) -> i32 = unsafe { transmute(FS_CLOSE as usize) };
+    f(file)
+}
+
+pub fn sync(file: &mut File) -> i32 {
+    let f: extern "C" fn(*mut File) -> i32 = unsafe { transmute(FS_SYNC as usize) };
     f(file)
 }
 

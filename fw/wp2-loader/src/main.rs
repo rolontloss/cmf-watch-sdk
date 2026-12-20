@@ -476,13 +476,20 @@ mod view {
         let model = crate::plat::HEAP_MODEL;
         match answer {
             // ponytail: a full list (8 cards) just leaves it as it is
-            ASK_WIDGET if cards_here() => return cards::edit(model, |f, c| cards::toggle_widget(f, c, entry.slot).is_ok()),
-            ASK_PAGE if cards_here() => return cards::edit(model, |f, c| cards::toggle_page(f, c, entry.slot).is_ok()),
+            ASK_WIDGET if cards_here() => {
+                cards::edit(model, |f, c| cards::toggle_widget(f, c, entry.slot).is_ok());
+                return crate::cards_to_nor();
+            }
+            ASK_PAGE if cards_here() => {
+                cards::edit(model, |f, c| cards::toggle_page(f, c, entry.slot).is_ok());
+                return crate::cards_to_nor();
+            }
             ASK_DELETE => {}
             _ => return,
         }
         if cards_here() {
             cards::edit(model, |f, c| cards::forget(f, c, entry.slot));
+            crate::cards_to_nor();
         }
         fs::unlink(&layout::slot_path(entry.slot, false));
         fs::unlink(&layout::data_path(entry.slot, false));
@@ -593,3 +600,15 @@ mod view {
         unsafe { core::arch::asm!("udf #0", options(noreturn)) }
     }
 }
+
+/// The card list to NOR now (Watch 3 Pro), as wfguard's boot writes type 1: `cards_save` only posts the save, and a
+/// hard reset before the next flush lost an Add widget or Add page (emulator). The card store sits in data_storage
+/// type 0 (docs/recon.md "Persistence"); runs on the loader's UI thread, as wfguard's write runs in ui_service.
+#[cfg(feature = "wp3")]
+fn cards_to_nor() {
+    let write: extern "C" fn(u32, i32) -> i32 = unsafe { core::mem::transmute(wp2_core::wfguard::WP3.storage_write as usize) };
+    write(0, -1);
+}
+
+#[cfg(not(feature = "wp3"))]
+fn cards_to_nor() {}
