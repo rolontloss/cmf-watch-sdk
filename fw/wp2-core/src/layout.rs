@@ -243,6 +243,12 @@ pub struct StubRam {
     // stub 23: bumped after every write of a `.wgt` record (the stub's PUSH, the loader's save_widget). The Watch 3
     // Pro keeps a card view alive across swipes to the face and back, so its card redraws on a change (update, 1 s)
     pub widget_generation: u32,
+    // Watch 3 Pro goal buzz (stub header version 5, goal.rs): the type 5 widget states that opted in, the rhythm's
+    // lv_timer, the tick clock (ms) at the tap and the strength last sent to the chip. Zeroed at boot like the rest
+    pub goal_widgets: [u32; crate::goal::WIDGETS],
+    pub goal_timer: u32,
+    pub goal_start: u32,
+    pub goal_sent: u8,
 }
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"

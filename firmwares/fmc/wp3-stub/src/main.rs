@@ -11,6 +11,7 @@ mod applist;
 mod ble;
 mod card;
 mod fs;
+mod goal;
 mod menu;
 
 use core::ffi::c_void;
@@ -41,6 +42,10 @@ pub struct Header {
     ble: unsafe extern "C" fn(),
     /// version 4: the app widget's registry entry, id `model::WP3.wgt_free_id` (card.rs)
     widget: &'static card::WgtReg,
+    /// version 5: goal buzz (goal.rs): type 5's create and destroy in the widget type table, and its tap handler
+    goal_create: extern "C" fn(*mut u8) -> i32,
+    goal_destroy: extern "C" fn(*mut u8) -> i32,
+    goal_click: extern "C" fn(*mut u8),
 }
 
 unsafe impl Sync for Header {}
@@ -49,7 +54,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 4,
+    version: 5,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -62,6 +67,9 @@ pub static HEADER: Header = Header {
     boot: wp3_boot,
     ble: ble::wp3_ble_default,
     widget: &card::WIDGET,
+    goal_create: goal::wp3_goal_create,
+    goal_destroy: goal::wp3_goal_destroy,
+    goal_click: goal::wp3_goal_click,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;
