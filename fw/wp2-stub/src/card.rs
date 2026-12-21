@@ -10,8 +10,10 @@ use wp2_core::fs::{self, File};
 use wp2_core::heap::{self, RES};
 use wp2_core::layout::{slot_path, stub_ram, widget_path, WIDGET_REC, WIDGET_TITLE};
 use wp2_core::pkg::{file_size, parse_header, HEADER_SIZE};
+use wp2_core::stock;
 use wp2_core::widget::{
-    card, icon_at, trailer_head, Card, CAPTION, COLUMN, COLUMNS_AT, ICON_SIDE, REC_MAX, TRAILER_HEAD,
+    card, code_colors, code_line_at, code_pixels, icon_at, trailer_head, Card, CAPTION, CODE_PAPER, CODE_PX, CODE_TITLE_AT,
+    COLUMN, COLUMNS_AT, ICON_SIDE, REC_MAX, TRAILER_HEAD,
 };
 
 use crate::applist::{icon_block, image_block, ImgDsc, ICON};
@@ -42,7 +44,13 @@ const FONT_CLOSE: u32 = 0x10185D3D;
 /// font24M string (docs/recon.md)
 const STOCK_FONT_OPEN: u32 = 0x100DF9A1;
 
+const STYLE_RADIUS: u32 = 0x0B;
 const STYLE_BG_COLOR: u32 = 0x20;
+const STYLE_BG_OPA: u32 = 0x21;
+const STYLE_BORDER_WIDTH: u32 = 0x32;
+/// `LV_OBJ_FLAG_CLICKABLE` and `_SCROLLABLE`
+const CLICKABLE: u32 = 1 << 1;
+const SCROLLABLE: u32 = 1 << 4;
 const STYLE_TEXT_COLOR: u32 = 0x55;
 const STYLE_TEXT_FONT: u32 = 0x57;
 const LONG_DOT: u32 = 1;
@@ -242,6 +250,7 @@ extern "C" fn create(ctx: *mut Ctx) -> i32 {
     let n = read_upto(&widget_path(slot), &mut rec);
     match card(&rec[..n]) {
         Some(Card::Columns(k)) => columns(s, ctx.obj, &mut rec, k, &pkg, trailer, icons),
+        Some(Card::Code) => code(s, ctx.obj, &rec),
         Some(Card::Text(at)) => {
             rec[at + WIDGET_TITLE - 1] = 0; // v1 fields are not checked: as before stub 10
             rec[at + WIDGET_REC] = 0;
@@ -294,6 +303,49 @@ fn columns(s: &mut State, obj: Obj, rec: &mut [u8], k: u8, pkg: &[u8], trailer: 
         }
         s.objs[3 * i + 2] = label(obj, value, col[CAPTION + 1..].as_ptr(), WHITE, x, 116, stride, 44);
     }
+}
+
+/// A `code` record: the tile in the record's paint, the code on white paper at the left, and right of it the title in
+/// font32M, a line in font24M under it and a line in font32M at the bottom, all in the record's ink.
+fn code(s: &mut State, obj: Obj, rec: &[u8]) {
+    let (paint, ink) = code_colors(rec);
+    style(obj, STYLE_BG_COLOR, paint.into());
+    let big = open_font(s, 0, FONT_OPEN, FONT_PATH.as_ptr());
+    let small = open_font(s, 1, STOCK_FONT_OPEN, VALUE_FONT);
+    let height = |font: *const u32| if font.is_null() { 32 } else { unsafe { *font.add(2) as i32 } }.clamp(1, H);
+    let (paper, px) = (CODE_PAPER as i32, CODE_PX as i32);
+    let pad = (H - paper) / 2;
+    s.objs[0] = sheet(obj, pad, pad, paper);
+    if let Some((block, dsc)) = image_block(CODE_PX, |out| {
+        code_pixels(rec, out);
+        true
+    }) {
+        s.blocks[0] = block;
+        s.objs[1] = image(obj, dsc, pad + (paper - px) / 2, pad + (paper - px) / 2, px);
+    }
+    let (x, lh) = (pad + paper + 14, height(big));
+    let w = W - x - 10;
+    s.objs[2] = label(obj, big, rec[CODE_TITLE_AT..].as_ptr(), ink.into(), x, 18, w, lh);
+    s.objs[3] = label(obj, small, rec[code_line_at(0)..].as_ptr(), ink.into(), x, 18 + lh + 2, w, height(small));
+    s.objs[4] = label(obj, big, rec[code_line_at(1)..].as_ptr(), ink.into(), x, H - 18 - lh, w, lh);
+}
+
+/// A white rounded square that takes no touch: the paper under a code.
+#[inline(never)]
+fn sheet(parent: Obj, x: i32, y: i32, side: i32) -> Obj {
+    let sheet = stock!(stock::LV_OBJ_CREATE, fn(Obj) -> Obj)(parent);
+    if sheet.is_null() {
+        return sheet;
+    }
+    stock!(stock::LV_OBJ_CLEAR_FLAG, fn(Obj, u32) -> ())(sheet, CLICKABLE | SCROLLABLE);
+    stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ())(sheet, EVENT_BUBBLE);
+    stock!(OBJ_SET_POS, fn(Obj, i32, i32) -> ())(sheet, x, y);
+    stock!(OBJ_SET_SIZE, fn(Obj, i32, i32) -> ())(sheet, side, side);
+    style(sheet, STYLE_RADIUS, 12);
+    style(sheet, STYLE_BG_COLOR, WHITE);
+    style(sheet, STYLE_BG_OPA, 255);
+    style(sheet, STYLE_BORDER_WIDTH, 0);
+    sheet
 }
 
 /// param_id 0: the Custom Apps icon and "Apps"

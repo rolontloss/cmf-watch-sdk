@@ -43,12 +43,23 @@ the exact length of its template:
 |---|---|---|
 | `00` text | `title[24] ‖ value[40]` as v1 | 66 |
 | `01` columns | `n:u8` (1..4), then `n × { caption[10] ‖ icon:u8 ‖ value[10] }` | 3 + 21·n (24, 45, 66, 87) |
+| `02` code (stub 35) | `paint:u16 ‖ ink:u16 ‖ side:u8 ‖ bits[56] ‖ title[20] ‖ line[13] ‖ line[16] ‖ line[16]` | 128 |
 
 Text fields are UTF-8, at most 9 (caption, value) or 23/39 (text) bytes, then NUL up to the end of the field. `icon`
 indexes the package's widget icons (`docs/app-icons.md`), `FF` = none. In `columns` `°` (C2 B0) is drawn as the
 stock `º` (C2 BA). The text card (v1 and template `00`) is drawn as is and its font has no `°`: send `º` there. The
 Watch 3 Pro's fonts have neither: its stub 32 draws a ring for each `°` or `º`, in both cards (a value's or a title's
 marks while it has objects left, two in a text title and seven in its value, one per column), so either is fine there.
+
+`code` is a card in the app's own two colours with a square code on white paper: a version 1 QR, or anything else of
+up to 21 × 21 modules. `paint` fills the tile and `ink` writes the text, both RGB565 little-endian. `side` is the
+modules per side (1..21). `bits` holds the modules row by row from the top left, the first module in a byte's top
+bit, 1 = dark; bits past `side²` are ignored. Each text field is UTF-8 and ends in at least one NUL. The stub draws
+the code 6 px a module for 21 modules (128 px with its edge, on 150 px of white paper).
+
+- The wide tile (both watches) shows the code at the left and the title, the first line and the second line next
+  to it. The third line is not shown there.
+- Read the stub version first and send `code` only to 35 or later: an older stub answers `BadRequest`.
 
 - `PUSH` refuses a malformed v2 record (`BadRequest`); a v2 record to a stub before 10 is `BadRequest` too (it takes
   exactly 64 bytes): read the stub version first and push v2 only to 10 or later.
