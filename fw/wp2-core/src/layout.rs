@@ -297,6 +297,12 @@ pub struct StubRam {
     pub dots_n: u8,
     pub dots_turn: u8,
     pub dots_drawn: u8,
+    // Watch 3 Pro goal buzz (stub header version 5, goal.rs): the type 5 widget states that opted in, the rhythm's
+    // lv_timer, the tick clock (ms) at the tap and the strength last sent to the chip. Zeroed at boot like the rest
+    pub goal_widgets: [u32; crate::goal::WIDGETS],
+    pub goal_timer: u32,
+    pub goal_start: u32,
+    pub goal_sent: u8,
 }
 
 pub const NO_FACE: u8 = 0xFF;
