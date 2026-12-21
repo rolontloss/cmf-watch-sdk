@@ -145,6 +145,15 @@ def wp3_stub_v4(wid=0x18, size_class=3, tap=0x102BD2E5, boot=0x102BD2E5, ble=0x1
     return head + bytes(0x40 - len(head)) + entry + bytes(size)
 
 
+def wp3_stub_v6():
+    """A v5 header's fields with zeroed goal hooks do not pass, so: v4's entry, three hooks, and a second entry."""
+    widget = 0x102BD280 + 0x60
+    hook = 0x102BD2E5
+    head = b"WP3S" + struct.pack("<17I", 6, *WP3_HOOKS, WP3_NAME, hook, 0x102BD2F1, widget, hook, hook, hook, widget + 0x20)
+    entries = b"".join(struct.pack("<BBHII5I", wid, cls, 0, 0, hook, *[hook] * 5) for wid, cls in ((0x18, 3), (0x19, 4)))
+    return head + bytes(0x60 - len(head)) + entries + bytes(0x100)
+
+
 def wp3_synthetic_app():
     """Zeros with the stock values at every site add_stub_wp3 checks, and a recognisable view table."""
     app = bytearray(firmware.WP3_STUB_OFFSET)
@@ -823,6 +832,20 @@ class FirmwareTest(unittest.TestCase):
         # a v3 stub needs the stock bytes at the boot and BLE calls too
         with self.assertRaisesRegex(ValueError, "unexpected bytes"):
             firmware.add_stub_wp3(wp3_synthetic_app(), stub)
+
+    def test_wp3_v6_adds_the_full_size_widget(self):
+        out = bytearray(wp3_v4_synthetic_app())
+        for site, stock in firmware.WP3_GOAL_SITES:
+            struct.pack_into("<I", out, site - 0x10000000, stock)
+        firmware.add_stub_wp3(out, wp3_stub_v6())
+        lit = struct.unpack_from("<I", out, firmware.WP3_WGT_LITERAL - 0x10000000)[0]
+        self.assertEqual(struct.unpack_from("<H", out, firmware.WP3_WGT_BOUND - 0x10000000)[0], 0x2819)
+        table = struct.unpack_from("<26I", out, lit - 0x10000000)
+        self.assertEqual(table[24:], (0x102BD280 + 0x60, 0x102BD280 + 0x80))
+        bad = bytearray(wp3_stub_v6())
+        bad[0x80] = 0x18  # the second entry must be the next id
+        with self.assertRaisesRegex(ValueError, "widget id"):
+            firmware.add_stub_wp3(bytearray(wp3_v4_synthetic_app()), bytes(bad))
 
     def test_wp3_v4_adds_widget_registry_and_pages(self):
         app = wp3_v4_synthetic_app()

@@ -75,7 +75,8 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 34 = iOS ANCS & stock notification fixes: UTF-8 safe title/body copy, body offset fix, multi-chunk title
 //      overwrite guard, ANCS attribute length clamping and multi-packet reassembly (msg.rs); stub header version 17
 // 35 = the `code` widget record (widget.rs T_CODE): a card in the app's own two colours with a square code (a QR)
-//      and its lines, on both watches
+//      and its lines, on both watches; Watch 3 Pro: the full-size app widget (wgt_reg 0x19, 374x374, a card of its
+//      own) for apps that declare `F_WIDGET_FULL`, where a `code` record is a round card; stub header version 6
 pub const STUB_VERSION: u32 = 35;
 // this build's stub takes every model's slot count
 const _: () = assert!(STUB_VERSION >= crate::model::WP2.slots_stub && STUB_VERSION >= crate::model::WP3.slots_stub);

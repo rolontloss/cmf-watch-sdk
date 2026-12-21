@@ -59,6 +59,10 @@ the code 6 px a module for 21 modules (128 px with its edge, on 150 px of white 
 
 - The wide tile (both watches) shows the code at the left and the title, the first line and the second line next
   to it. The third line is not shown there.
+- On the Watch 3 Pro an app that declares `WIDGET_FULL` (`app_features!`, flag 8) gets a card of its own, 374 px,
+  when the user picks "Add widget". A `code` record is a round card there: the title and the first line over the
+  code, the second and third lines under it. Any other record is drawn as on the wide tile. The Watch Pro 2 has no
+  card that size; the app gets the wide tile.
 - Read the stub version first and send `code` only to 35 or later: an older stub answers `BadRequest`.
 
 - `PUSH` refuses a malformed v2 record (`BadRequest`); a v2 record to a stub before 10 is `BadRequest` too (it takes

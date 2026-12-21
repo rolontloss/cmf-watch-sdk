@@ -29,7 +29,7 @@ MODEL_OFFSET = 0x38
 LOADER_MODELS = {"wp2": 0, "wp3": 2}
 
 
-WIDGET, PAGE, FACE = 1, 2, 4  # app_features! flags (sdk cmf-wp2-app, wp2-core pkg.rs)
+WIDGET, PAGE, FACE, WIDGET_FULL = 1, 2, 4, 8  # app_features! flags (sdk cmf-wp2-app, wp2-core pkg.rs)
 # app_features! models, record byte 5: bit model_id - 1 (install.MODEL_WP2/WP3); 0 = every model
 APP_MODELS = {"wp2": 1, "wp3": 2}
 
@@ -45,7 +45,7 @@ def _declared(image: bytes, byte: int) -> int:
 
 def features(image: bytes) -> list[str]:
     flags = _declared(image, 4)
-    return [name for bit, name in ((WIDGET, "widget"), (PAGE, "page"), (FACE, "face")) if flags & bit]
+    return [name for bit, name in ((WIDGET, "widget"), (PAGE, "page"), (FACE, "face"), (WIDGET_FULL, "widget-full")) if flags & bit]
 
 
 def models(image: bytes) -> list[str]:

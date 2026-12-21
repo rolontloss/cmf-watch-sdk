@@ -576,11 +576,21 @@ if rc == -22 {
 - Example: `widget-columns`; `tests/test_widget_templates_e2e.py`. The phone can push the same card
   (`wp2apps widget set`, `docs/widget-push.md`).
 
-#### Code card (stub 35)
+#### Code card and the full-size widget (stub 35)
 
 From stub 35 the tile can be a `code` card: the app's own two colours, a square code (a version 1 QR) on white
 paper, a title and three lines. Build the record yourself and hand it to `api.widget_v2` (`docs/widget-push.md`
 has the bytes; `-22` means this watch can't, so fall back to `widget_columns` or `widget`).
+
+An app whose widget should be a card of its own declares `WIDGET_FULL` with `WIDGET`:
+
+```rust
+cmf_wp2_app::app_features!(WIDGET | WIDGET_FULL);
+```
+
+On a Watch 3 Pro "Add widget" then adds a 374 px card that holds only this widget, and a `code` record is drawn
+there as a round card. Nothing runs while it shows: the stub draws it from the record, so unlike a page any number
+of apps can have one. The Watch Pro 2 has no card that size and adds the wide tile.
 
 ### Page (next to the watch face)
 

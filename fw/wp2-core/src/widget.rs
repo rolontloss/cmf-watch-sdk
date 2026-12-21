@@ -18,7 +18,8 @@ pub const NO_ICON: u8 = 0xFF;
 /// `code` (stub 35): paint:u16 ‖ ink:u16 ‖ side:u8 ‖ bits[56] ‖ title[20] ‖ line[13] ‖ line[16] ‖ line[16]. A square
 /// code of `side` modules (1..=21: a version 1 QR), row by row from the top left, the first module in a byte's top
 /// bit, 1 = dark; the tile is filled with `paint` (RGB565) and the lines are written in `ink`. The wide tile shows
-/// the code with the title and the first two lines next to it.
+/// the code with the title and the first two lines next to it; the full tile (`cards::Fmt::app_widget_full`) is a
+/// circle with the title and the first line over the code and the other two under it.
 pub const T_CODE: u8 = 2;
 pub const CODE_SIDE_MAX: u8 = 21;
 pub const CODE_SIDE_AT: usize = 6;

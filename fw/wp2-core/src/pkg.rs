@@ -124,6 +124,8 @@ pub const FEATURES: usize = 8;
 pub const F_WIDGET: u8 = 1;
 pub const F_PAGE: u8 = 2;
 pub const F_FACE: u8 = 4;
+/// with `F_WIDGET`: the widget is a card of its own, the full size, on a watch that has one (`Fmt::app_widget_full`)
+pub const F_WIDGET_FULL: u8 = 8;
 
 pub fn features(d: &[u8]) -> u8 {
     match d {

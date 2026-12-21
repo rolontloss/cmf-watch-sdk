@@ -896,6 +896,12 @@ tile, param n app slot n - 1, drawn from the slot's `.wgt` record (`wp2_core::wi
 package name). Pages: 24 view records `0x151..0x168` (name and proc of the menu view 0x147) follow the menu record in
 the copied view table; a card of type 2 with view `0x151 + slot` is that app's page.
 
+Stub header version 6 adds a second registry entry, id `0x19`, size class 4 (374x374, a card of its own), with the same
+callbacks: the full-size app widget. The patcher appends both pointers to the copied table and raises the bound to
+`cmp r0, #0x19`. The card list stores it like the wide widget (`cards::Fmt::app_widget_full`)
+but never shares its card. Confidence: emulator (2026-12-20, a member card app: drawn, updated by `PUSH`, kept
+over a hard reset); not yet on a real watch.
+
 | Budget | Stub 22 | Stub 32 | Limit | Confidence |
 |---|---|---|---|---|
 | WP3 stub (`wp3-stub.bin`) | `0x411D` | `0x5DD5` (24 021 B) | | high (build) |

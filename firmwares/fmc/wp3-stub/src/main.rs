@@ -46,6 +46,8 @@ pub struct Header {
     goal_create: extern "C" fn(*mut u8) -> i32,
     goal_destroy: extern "C" fn(*mut u8) -> i32,
     goal_click: extern "C" fn(*mut u8),
+    /// version 6: the full-size app widget's registry entry, the id after `widget`'s (card.rs)
+    widget_full: &'static card::WgtReg,
 }
 
 unsafe impl Sync for Header {}
@@ -54,7 +56,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 5,
+    version: 6,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -70,6 +72,7 @@ pub static HEADER: Header = Header {
     goal_create: goal::wp3_goal_create,
     goal_destroy: goal::wp3_goal_destroy,
     goal_click: goal::wp3_goal_click,
+    widget_full: &card::WIDGET_FULL,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;
