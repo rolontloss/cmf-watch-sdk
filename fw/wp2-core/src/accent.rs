@@ -148,9 +148,21 @@ pub const COUNT: u8 = COLORS.len() as u8;
 /// The Watch Pro 2's face colors as the panel shows them: [`PALETTE`] with the emulator's dimming undone (its white
 /// reads 160 of 255, so every channel times 255/160, capped). Index 1..=10 at `i - 1`.
 pub const FACE_WP2: [u16; 10] = [0xFA01, 0x427F, 0x5ACB, 0xFFFF, 0xD083, 0xFE40, 0x0DAB, 0x251F, 0x5A1D, 0xEA2E];
-/// The Watch 3 Pro's Duskscape face (id [`DUSKSCAPE`]), sampled from its editor's color dots (docs/accent-color.md).
-pub const FACE_WP3: [u16; 7] = [0xF202, 0x52CB, 0xC8A3, 0xF5E0, 0x154A, 0xEED8, 0xCEF9];
-pub const DUSKSCAPE: u32 = 0x112;
+/// The Watch 3 Pro's face colors, the firmware's own table (jx402_08 1.0.1.77, `0x1023531A`, read by `0x100D2C74`):
+/// every stock face with a Colour page draws its themed layers from these seven, and the editor's dots are the same
+/// table. Entry `+7` holds index + 1 (1..=7); 0 means not set, and each themed layer then draws its own default
+/// index from the face's resources (docs/accent-color.md, "Watch 3 Pro"). Orange is the stock accent itself.
+pub const FACE_WP3: [(&str, u16); 7] = [
+    ("Orange", 0xFA23),
+    ("Grey", 0x5AEC),
+    ("Red", 0xD0C4),
+    ("Yellow", 0xFE20),
+    ("Green", 0x1D8B),
+    ("Cream", 0xF719),
+    ("Mint", 0xD73A),
+];
+/// Bit of a Watch 3 Pro face list entry's attributes (byte 6 for the active one) when the face has a Colour page.
+pub const ATT_COLOUR: u8 = 0x02;
 
 /// Where the source of the effective accent is the user's setting, the face's color, or the stock accent (the
 /// face's color is not known: a face nobody sampled, or none set).
@@ -158,15 +170,69 @@ pub const SOURCE_USER: u8 = 1;
 pub const SOURCE_FACE: u8 = 2;
 pub const SOURCE_STOCK: u8 = 3;
 
-/// RGB565 of the face's color, when its palette is known: every Watch Pro 2 face (the SDK reads them all with
-/// [`PALETTE`]), the Watch 3 Pro's Duskscape. `model` 0 Watch Pro 2, 1 Watch 3 Pro.
+/// RGB565 of the face's color, when it is known: every Watch Pro 2 face (the SDK reads them all with [`PALETTE`]),
+/// and on the Watch 3 Pro any face with a Colour page whose color is set. `model` 0 Watch Pro 2, 1 Watch 3 Pro.
 pub fn face_rgb(model: u8, face: &Face) -> Option<u16> {
-    let palette: &[u16] = match (model, face.id) {
-        (0, _) => &FACE_WP2,
-        (1, DUSKSCAPE) => &FACE_WP3,
-        _ => return None,
-    };
-    palette.get(usize::from(face.color).checked_sub(1)?).copied()
+    let i = usize::from(face.color).checked_sub(1)?;
+    match model {
+        0 => FACE_WP2.get(i).copied(),
+        _ if face.att & ATT_COLOUR != 0 => FACE_WP3.get(i).map(|c| c.1),
+        _ => None,
+    }
+}
+
+/// CIELAB (D65) of an RGB565 color, as the panel shows it (each channel widened to 8 bits).
+pub fn lab(c: u16) -> [f32; 3] {
+    fn lin(v: u32, max: u32) -> f32 {
+        let x = (v * 255 / max) as f32 / 255.0;
+        if x <= 0.04045 { x / 12.92 } else { pow24((x + 0.055) / 1.055) }
+    }
+    // x^2.4 without libm: x^2 * x^0.4, x^0.4 = cbrt(x^1.2) = cbrt(x * x^0.2), x^0.2 by Newton on y^5 = x
+    fn root(x: f32, n: i32) -> f32 {
+        if x <= 0.0 {
+            return 0.0;
+        }
+        let mut y = if x < 1.0 { 0.5 + x / 2.0 } else { x };
+        for _ in 0..30 {
+            let mut p = 1.0;
+            for _ in 0..n - 1 {
+                p *= y;
+            }
+            y -= (p * y - x) / (n as f32 * p);
+        }
+        y
+    }
+    fn pow24(x: f32) -> f32 {
+        x * x * root(x * root(x, 5), 3)
+    }
+    let (r, g, b) = (lin(u32::from(c >> 11) & 31, 31), lin(u32::from(c >> 5) & 63, 63), lin(u32::from(c) & 31, 31));
+    let xyz = [
+        (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047,
+        0.2126 * r + 0.7152 * g + 0.0722 * b,
+        (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883,
+    ];
+    let f = |t: f32| if t > 0.008856 { root(t, 3) } else { 7.787 * t + 16.0 / 116.0 };
+    let (fx, fy, fz) = (f(xyz[0]), f(xyz[1]), f(xyz[2]));
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+/// Squared CIE76 distance (ΔE²) between two RGB565 colors.
+pub fn distance(a: u16, b: u16) -> f32 {
+    let (p, q) = (lab(a), lab(b));
+    (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])
+}
+
+/// The Watch 3 Pro face color (index 1..=7, the value of entry `+7`) nearest to `rgb`: what the Accent app writes to
+/// the active face, so the face follows the accent as closely as its seven colors allow. Ties go to the lower index.
+pub fn nearest_face_wp3(rgb: u16) -> u8 {
+    let mut best = (f32::MAX, 0);
+    for (i, &(_, c)) in FACE_WP3.iter().enumerate() {
+        let d = distance(rgb, c);
+        if d < best.0 {
+            best = (d, i as u8 + 1);
+        }
+    }
+    best.1
 }
 
 /// The setting file, `/NAND:/wp2apps/accent.cfg`. Version 2, 10 bytes: `"WPAC"`, 2, the choice, its complement,
@@ -175,6 +241,55 @@ pub fn face_rgb(model: u8, face: &Face) -> Option<u16> {
 pub const SETTING_PATH: &[u8] = b"/NAND:/wp2apps/accent.cfg\0";
 pub const SETTING_NEW: &[u8] = b"/NAND:/wp2apps/accent.new\0";
 pub const SETTING_BYTES: usize = 10;
+
+/// The setting on NAND through the model's stock fs calls, shared by the loader and the Watch 3 Pro stub (which keeps
+/// it in StubRam from stub 37).
+#[cfg(target_os = "none")]
+pub mod nand {
+    use super::{decode_setting, encode_setting, Saved, SETTING_BYTES, SETTING_NEW, SETTING_PATH};
+    use crate::model::Model;
+    use crate::port::{self, File, CREATE, READ, WRITE};
+
+    /// The saved setting: follow the face, nothing custom, when there is no file or it is damaged.
+    pub fn load(m: &Model) -> Saved {
+        let mut f: File = [0; 0x2C];
+        // one byte more than a version 2 file, so a longer (foreign) file reads as damaged
+        let mut raw = [0u8; SETTING_BYTES + 1];
+        let mut s = Saved::default();
+        if port::open(m, &mut f, SETTING_PATH, READ) >= 0 {
+            let n = port::read(m, &mut f, &mut raw);
+            if n > 0 {
+                s = decode_setting(&raw[..n as usize]);
+            }
+            port::close(m, &mut f);
+        }
+        s
+    }
+
+    /// Saves the setting: a new file, then renamed over the old one, so a cut write leaves the old file. Following
+    /// the face with no custom color saved deletes the file. 0, or -5 when NAND refused.
+    pub fn save(m: &Model, s: Saved) -> i32 {
+        port::unlink(m, SETTING_NEW);
+        if s == Saved::default() {
+            port::unlink(m, SETTING_PATH);
+            return 0;
+        }
+        let mut f: File = [0; 0x2C];
+        if port::open(m, &mut f, SETTING_NEW, WRITE | CREATE) < 0 {
+            return -5;
+        }
+        let ok = port::write(m, &mut f, &encode_setting(s)) == SETTING_BYTES as i32;
+        if port::close(m, &mut f) < 0 || !ok {
+            port::unlink(m, SETTING_NEW);
+            return -5;
+        }
+        port::unlink(m, SETTING_PATH);
+        if port::rename(m, SETTING_NEW, SETTING_PATH) < 0 {
+            return -5;
+        }
+        0
+    }
+}
 
 /// What the file holds: the choice, and the user's own color when one was ever set (it stays when they pick
 /// another, so the Custom stop keeps it).
@@ -441,13 +556,18 @@ mod tests {
         assert_eq!((e.source, e.rgb, e.face_color, e.face_rgb), (SOURCE_FACE, FACE_WP2[0], 1, FACE_WP2[0]));
         let e = Effective::new(saved(5), 0, Some(&f));
         assert_eq!((e.choice, e.source, e.rgb, e.face_rgb), (5, SOURCE_USER, COLORS[4].1, FACE_WP2[0]));
-        // a Watch 3 Pro face nobody sampled: stock
-        let e = Effective::new(saved(FOLLOW_FACE), 1, Some(&f));
+        // a Watch 3 Pro face without a Colour page: stock; with one, the firmware table
+        let mut plain = f;
+        plain.att = 0x08;
+        let e = Effective::new(saved(FOLLOW_FACE), 1, Some(&plain));
         assert_eq!((e.source, e.rgb, e.face_rgb), (SOURCE_STOCK, STOCK, 0));
+        let e = Effective::new(saved(FOLLOW_FACE), 1, Some(&f));
+        assert_eq!((e.source, e.rgb, e.face_rgb), (SOURCE_FACE, 0xFA23, 0xFA23));
         let mut dusk = f;
-        dusk.id = DUSKSCAPE;
+        dusk.id = 0x112;
+        dusk.att = ATT_COLOUR;
         dusk.color = 4;
-        assert_eq!(Effective::new(saved(FOLLOW_FACE), 1, Some(&dusk)).rgb, FACE_WP3[3]);
+        assert_eq!(Effective::new(saved(FOLLOW_FACE), 1, Some(&dusk)).rgb, FACE_WP3[3].1);
         // no face list yet, color 0, or an index past the palette
         assert_eq!(Effective::new(saved(FOLLOW_FACE), 0, None).source, SOURCE_STOCK);
         dusk.color = 0;
@@ -455,6 +575,28 @@ mod tests {
         dusk.color = 8;
         assert_eq!(Effective::new(saved(FOLLOW_FACE), 1, Some(&dusk)).source, SOURCE_STOCK);
         assert_eq!(Effective::new(saved(COUNT + 1), 0, None).choice, FOLLOW_FACE);
+    }
+
+    #[test]
+    fn nearest_face_color() {
+        // each face color maps to itself, the stock accent to Orange
+        for (i, &(_, c)) in FACE_WP3.iter().enumerate() {
+            assert_eq!(nearest_face_wp3(c), i as u8 + 1);
+        }
+        assert_eq!(nearest_face_wp3(STOCK), 1);
+        let pick = |name: &str| nearest_face_wp3(COLORS.iter().find(|c| c.0 == name).unwrap().1);
+        let face = |i: u8| FACE_WP3[usize::from(i) - 1].0;
+        assert_eq!(face(pick("Orange")), "Orange");
+        assert_eq!(face(pick("Red")), "Red");
+        assert_eq!(face(pick("Amber")), "Yellow");
+        assert_eq!(face(pick("Green")), "Green");
+        assert_eq!(face(nearest_face_wp3(0xFFFF)), "Mint");
+        assert_eq!(face(nearest_face_wp3(0x0000)), "Grey");
+        assert_eq!(distance(0x1234, 0x1234), 0.0);
+        // Lab of white and black
+        let w = lab(0xFFFF);
+        assert!((w[0] - 100.0).abs() < 0.5 && w[1].abs() < 0.5 && w[2].abs() < 0.5, "{w:?}");
+        assert!(lab(0)[0].abs() < 0.01);
     }
 
     #[test]
@@ -479,6 +621,9 @@ mod tests {
             assert!(sdk.contains(&format!("(\"{name}\", 0x{rgb:04X})")), "{name}");
         }
         assert!(sdk.contains(&format!("STOCK: u16 = 0x{STOCK:04X}")));
+        for (i, (name, rgb)) in FACE_WP3.iter().enumerate() {
+            assert!(sdk.contains(&format!("({}, \"{name}\", 0x{rgb:04X})", i + 1)), "{name}");
+        }
     }
 
     #[test]

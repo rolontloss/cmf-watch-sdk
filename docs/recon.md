@@ -1622,3 +1622,19 @@ scroll vector, and the scroll object picker keeps a running sum the vertical bra
 | The lost click | after a finger scroll each detent leaves its 2 px in scroll_sum.y; the first detent back only cancels it to 0 and the picker finds nothing | high (emulator: one shift of 0 at each reversal on stock, none with the hook) |
 | Hook site `0x101378A6` | the `strd` (`c4 e9 0d 21`), the only 4-byte instruction of the branch, becomes `bl` to the stub's `crown::wp3_crown_vertical`: the same `strd`, then `str r1, [r4, #0x3C]`, `bx lr`. `r1` stays 0 for the stock `str` after it; `lr` is free (the proc pushed it and calls `bl` all through). Stub header field 16 | high (static, emulator) |
 | Watch Pro 2 1.0.0.73 | the same code: knob path at `0x101269FE`, vertical branch `0x10126A36` (`strd sl, r2, [r4, #0x34]; str r2, [r4, #0x30]`, no `+0x3C`), horizontal `0x10126AC2` clears `+0x3C`, picker `0x101C51FE`. Not hooked | high (static); not run |
+
+## Face colors and the stock orange (Watch 3 Pro, stub header version 9)
+
+| Fact | Detail | Confidence |
+|---|---|---|
+| Face color table | `0x1023531A`, seven RGB565 `u16`: `FA23 5AEC D0C4 FE20 1D8B F719 D73A` (Orange, Grey, Red, Yellow, Green, Cream, Mint); getter `0x100D2C74` (index in, color out). One table for every stock face | high (static, emulator: each face color drawn) |
+| Entry `+7` | index + 1; 0 = never set, and each themed layer uses its own default index from the face resources (`0x101D5772`, `0x101D57E6`, `0x101D584E`, `0x101D58CA`) | high (static, emulator) |
+| Colour page | shown when bit `0x02` of the entry's att byte (`+4`) is set. Stock list in the emulator fixture: `0x112` Duskscape att `0x0A`, `0x114` Lumen Beam `0x08`, `0x113` CitrusDash `0x0E`, `0x335` Vive Lite, `0x336` BriqBot, `0x337` Rainbow Lollipop, `0x338` DataPulse `0x08` | high (emulator) |
+| set_color `0x100D5A94` | `(list index, color index from 0)`: refuses a photo face (kind check), writes `+7`. get `0x100D5BB0` answers -8 when unset | high (static, emulator) |
+| Face editor | view `0x100A5DC4`; its dot scroller `0x101CF0EC` calls set_color at `0x101CF128` (`06 f7 b4 fc`) when the editor opens (the current color, or the default) and on each vertical swipe (`0x101CF1BE`, up = next). Leaving the editor (`0x100A5D84`) calls `WfmPara_Save` `0x100D577C` (the RAM mirror; NOR type 1 at power off) | high (static, emulator) |
+| Off-screen write | a color written while the face is not shown appears when the clock view is rebuilt | high (emulator) |
+| "Already the last colour" | `0x10268396` belongs to the flashlight (`0x10080FC0`), not the face editor | high (static) |
+| Stock orange | `0xFA23` appears in code only as `movw rN, #0xFA23`, 75 times, each in a function that pushed `lr` and none in an IT block, plus palette entry 0. No other shade of it in code. Calls that take it: text color `0x101E662E` (28), bg color `0x101E64A4` (15), style text color `0x101EBC82` (8), arc color `0x101E65FA` (7), `0x100CF89C` (4), chart series `0x10144748` (3), others | high (static) |
+| Kept stock | `0x10075FC4` (ACT_CALORIES text), `0x10075B44` and `0x1005CE58` (chart series), `0x10064568` (sleep sporadic bars), `0x1007EFA0` (vitality bars), `0x1009AC48` (pressure chart series): data colors next to fixed orange bitmaps | medium (static; the emulator has no data to draw them) |
+| Bitmaps | app icons, the Activity flame, the sleep moon and the "No record" note are orange images, untouched by any `movw` | high (emulator) |
+| Emulator quirk | CitrusDash's tint draws with red and blue swapped (Orange shows blue); its picker preview is orange | high (emulator); not checked on a watch |

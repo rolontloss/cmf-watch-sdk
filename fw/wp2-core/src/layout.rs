@@ -80,7 +80,11 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 36 = iPhone notifications closer to the phone's own (docs/notifications.md, wp2-core notice.rs): the icon pack in
 //      ICON_SLOT, the seen list (/NAND:/wp2apps/apps.seen, proto SEEN), the popup's app line, subtitle, whole message
 //      and action buttons; Watch 3 Pro only, stub header version 8
-pub const STUB_VERSION: u32 = 36;
+// 37 = Watch 3 Pro: one accent for the whole watch (docs/accent-color.md, "One setting"). The stub keeps the accent
+//      setting in StubRam (accent_*), draws the stock UI's accent (the 75 uses of orange 0xFA23 the patch repoints)
+//      in it, and a color picked in the stock face editor makes the setting follow the face; the loader writes the
+//      nearest face color when the user picks an accent. Stub header version 9; the Watch Pro 2 stub is unchanged
+pub const STUB_VERSION: u32 = 37;
 // this build's stub takes every model's slot count
 const _: () = assert!(STUB_VERSION >= crate::model::WP2.slots_stub && STUB_VERSION >= crate::model::WP3.slots_stub);
 /// the Watch 3 Pro's first stub with widget cards and app pages (the loader's sheet offers them from this one on)
@@ -320,6 +324,13 @@ pub struct StubRam {
     pub goal_sent: u8,
     // stub 36 (Watch 3 Pro, notice.rs): the notifications' state block in ResFbHeap (0 until the first ANCS request)
     pub notice: u32,
+    // stub 37 (Watch 3 Pro): the user's accent setting (/NAND:/wp2apps/accent.cfg) as the stub read it at boot,
+    // ACCENT_MAGIC once set. The stub draws the stock UI's accent from it on every use, and the loader reads and
+    // writes the setting here instead of keeping its own copy, so both always agree (StubRam::accent)
+    pub accent_magic: u32,
+    pub accent_choice: u8,
+    pub accent_has_custom: u8,
+    pub accent_custom: u16,
 }
 
 pub const NO_FACE: u8 = 0xFF;
@@ -349,6 +360,24 @@ impl StubRam {
 }
 
 pub const KICK_MAGIC: u32 = 0x4B43_494B; // "KICK"
+pub const ACCENT_MAGIC: u32 = 0x4341_5057; // "WPAC"
+
+impl StubRam {
+    /// The accent setting the stub keeps (stub 37), `None` from an older stub or before the stub read it.
+    pub fn accent(&self) -> Option<crate::accent::Saved> {
+        (self.accent_magic == ACCENT_MAGIC).then(|| crate::accent::Saved {
+            choice: self.accent_choice,
+            custom: (self.accent_has_custom == 1).then_some(self.accent_custom),
+        })
+    }
+
+    pub fn set_accent(&mut self, s: crate::accent::Saved) {
+        self.accent_choice = s.choice;
+        self.accent_has_custom = s.custom.is_some() as u8;
+        self.accent_custom = s.custom.unwrap_or(0);
+        self.accent_magic = ACCENT_MAGIC;
+    }
+}
 pub const APP_V11: u8 = 1;
 pub const APP_PAUSED: u8 = 2;
 

@@ -24,17 +24,19 @@ pub const PALETTE: [(u8, &str, u16); 10] = [
     (10, "Pink", 0x9169),
 ];
 
-/// The Watch 3 Pro's, sampled from the color dots of the Duskscape face (id 0x112) in the emulator.
+/// The Watch 3 Pro's: one firmware table for every stock face with a Colour page (`wp2_core::accent::FACE_WP3`, read
+/// from the firmware, not sampled). Orange is the stock accent.
 pub const PALETTE_WP3: [(u8, &str, u16); 7] = [
-    (1, "Orange", 0xF202),
-    (2, "Grey", 0x52CB),
-    (3, "Red", 0xC8A3),
-    (4, "Yellow", 0xF5E0),
-    (5, "Green", 0x154A),
-    (6, "Cream", 0xEED8),
-    (7, "Mint", 0xCEF9),
+    (1, "Orange", 0xFA23),
+    (2, "Grey", 0x5AEC),
+    (3, "Red", 0xD0C4),
+    (4, "Yellow", 0xFE20),
+    (5, "Green", 0x1D8B),
+    (6, "Cream", 0xF719),
+    (7, "Mint", 0xD73A),
 ];
-const DUSKSCAPE: u32 = 0x112;
+/// Bit of [`Face::att`] on the Watch 3 Pro when the face has a Colour page.
+pub const ATT_COLOUR: u8 = 0x02;
 
 /// The active face. All zero while the watch has no face list yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,12 +56,12 @@ pub struct Face {
 }
 
 impl Face {
-    /// Name and RGB565 of the color index: [`PALETTE`] on the Watch Pro 2, [`PALETTE_WP3`] on the Watch 3 Pro's
-    /// Duskscape face. `None` on its other faces, whose colors nobody has sampled.
+    /// Name and RGB565 of the color index: [`PALETTE`] on the Watch Pro 2, [`PALETTE_WP3`] on a Watch 3 Pro face with
+    /// a Colour page (`att & ATT_COLOUR`). `None` on a Watch 3 Pro face without one, or with no color set.
     pub fn color(&self) -> Option<(&'static str, u16)> {
-        let palette: &[(u8, &'static str, u16)] = match (self.model, self.id) {
-            (0, _) => &PALETTE,
-            (1, DUSKSCAPE) => &PALETTE_WP3,
+        let palette: &[(u8, &'static str, u16)] = match self.model {
+            0 => &PALETTE,
+            _ if self.att & ATT_COLOUR != 0 => &PALETTE_WP3,
             _ => return None,
         };
         palette.iter().find(|(i, ..)| *i == self.color).map(|(_, name, rgb)| (*name, *rgb))
@@ -337,8 +339,10 @@ mod tests {
         assert_eq!(f.color(), Some(("Grey", 0x39C7)));
         assert_eq!(f.kind_name(), "Built-in");
         b[9] = 1;
-        assert_eq!(Face::parse(&b).color(), Some(("Red", 0xC8A3)));
-        b[12] = 0x14; // another face of the Watch 3 Pro
+        assert_eq!(Face::parse(&b).color(), Some(("Red", 0xD0C4)));
+        b[12] = 0x14; // another face of the Watch 3 Pro with a Colour page: the same table
+        assert_eq!(Face::parse(&b).color(), Some(("Red", 0xD0C4)));
+        b[6] = 0x08; // one without
         assert_eq!(Face::parse(&b).color(), None);
         assert_eq!(Face::parse(&[0; RESPONSE]), Face::default());
         assert_eq!(Face::default().color(), None);
@@ -354,10 +358,10 @@ mod tests {
         assert_eq!(s.name(), Some("Blue"));
         b[4] = 0;
         b[5] = 2;
-        b[6..8].copy_from_slice(&0xF202u16.to_le_bytes());
-        b[10..13].copy_from_slice(&[0x02, 0xF2, 1]);
+        b[6..8].copy_from_slice(&0xFA23u16.to_le_bytes());
+        b[10..13].copy_from_slice(&[0x23, 0xFA, 1]);
         let s = Setting::parse(&b).unwrap();
-        assert_eq!((s.source, s.rgb, s.face_rgb, s.face_color, s.name()), (Source::Face, 0xF202, 0xF202, 1, None));
+        assert_eq!((s.source, s.rgb, s.face_rgb, s.face_color, s.name()), (Source::Face, 0xFA23, 0xFA23, 1, None));
         b[5] = 3;
         assert_eq!(Setting::parse(&b).unwrap().source, Source::Stock);
         assert_eq!(Setting::parse(&[0; RESPONSE]), Err(UNSUPPORTED));

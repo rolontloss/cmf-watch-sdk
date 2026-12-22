@@ -57,6 +57,9 @@ pub struct Device {
     pub power_prepare: u32,
     /// save_all_data, called by the OTA's forced reboot
     pub save_all: u32,
+    /// WFManager's set color (list index, color index 0-based): entry `+7` = color + 1, refused (-18) for a photo
+    /// face; the stock face editor's call (docs/accent-color.md, "One setting"). 0 where not traced (WP2)
+    pub set_color: u32,
     /// WfmPara size, checksum included
     pub para_size: usize,
     /// stock built-in faces, never deleted from NAND
@@ -82,6 +85,7 @@ pub const WP2: Device = Device {
     fs_unlink: crate::stock::FS_UNLINK,
     power_prepare: 0x1014_A8FD,
     save_all: 0x100C_6235,
+    set_color: 0,
     para_size: 0x80,
     builtin: &[0x111, 0x112, 0x113, 0x114, 0x115, 0x118],
 };
@@ -105,6 +109,7 @@ pub const WP3: Device = Device {
     fs_unlink: 0x1011_6639,
     power_prepare: 0x1015_70C1,
     save_all: 0x100B_A94D,
+    set_color: 0x100D_5A95,
     para_size: 0xF0,
     builtin: &[0x112, 0x114, 0x113, 0x335, 0x336, 0x337, 0x338],
 };
@@ -232,6 +237,31 @@ fn arm(dev: &Device, watch: Watch, timers: Timers) {
     // the newest timer runs first: after a wake with both due, `survived` drops the flag and `loaded` finds none
     create(timers.loaded, LOADED_MS, watch.id as usize as *mut c_void);
     create(timers.survived, SURVIVED_MS, watch.id as usize as *mut c_void);
+}
+
+/// Sets the active face's color index (1..=7 on the Watch 3 Pro, entry `+7`) the way the stock face editor does: its
+/// set-color call, then WfmPara_Save (the list's RAM mirror inside data_storage type 1, which goes to NOR at power off
+/// like every list change). Only for a face with a Colour page (`accent::ATT_COLOUR`) whose color differs, so a repeat
+/// writes nothing. Returns whether the face changed. The face is not on screen while an app runs; the next time the
+/// clock view builds it, its themed layers draw the new color.
+///
+/// # Safety
+/// UI thread; the addresses in `dev` match the running firmware.
+pub unsafe fn set_face_color(dev: &Device, index: u8) -> bool {
+    if dev.set_color == 0 || index == 0 {
+        return false;
+    }
+    let para = dev.para as *mut u8;
+    let p = unsafe { core::slice::from_raw_parts(para, dev.para_size) };
+    let Some(face) = crate::accent::Face::parse(p) else { return false };
+    if face.att & crate::accent::ATT_COLOUR == 0 || face.color == index {
+        return false;
+    }
+    if call!(dev.set_color, fn(u32, u32) -> i32)(u32::from(face.active), u32::from(index - 1)) != 0 {
+        return false;
+    }
+    call!(dev.para_save, fn(*mut u8) -> i32)(para);
+    true
 }
 
 /// Replaces `bl para_refresh` in WFManager_Init (once per boot, ui_service): the list is final here, whether it was

@@ -11,6 +11,9 @@
 // Version 8 (stub 36) adds the notification hooks (notice.rs): the ANCS Notification Source and Data Source calls,
 // the attribute request and the message popup's proc word, then the message list's card builder and detail page
 // ends, its delete calls and Clear All.
+// Version 9 (stub 37) makes the accent one setting: the stock UI's orange draws in it, and the face editor's color
+// pick makes it follow the face (accent.rs).
+mod accent;
 mod applist;
 mod ble;
 mod card;
@@ -68,6 +71,10 @@ pub struct Header {
     notice_delete: extern "C" fn(u32),
     notice_clear: extern "C" fn(),
     notice_list_close: extern "C" fn(*mut u8),
+    /// version 9 (stub 37): the accent thunk per destination register (accent.rs THUNKS), each in place of `movw rN, #0xFA23`
+    accent_thunks: &'static [unsafe extern "C" fn(); 12],
+    /// version 9: replaces `bl set_color` in the face editor's color scroller (accent.rs)
+    editor_color: extern "C" fn(u32, u32) -> i32,
 }
 
 unsafe impl Sync for Header {}
@@ -76,7 +83,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 8,
+    version: 9,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -103,6 +110,8 @@ pub static HEADER: Header = Header {
     notice_delete: notice::wp3_notice_delete,
     notice_clear: notice::wp3_notice_clear_all,
     notice_list_close: notice::wp3_notice_list_close,
+    accent_thunks: &accent::THUNKS,
+    editor_color: accent::wp3_editor_color,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;
@@ -155,7 +164,9 @@ pub(crate) fn free(block: *mut u8) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wp3_wf_boot(para: *mut u8) -> i32 {
-    unsafe { wfguard::boot(&WP3, para, TIMERS) }
+    let rc = unsafe { wfguard::boot(&WP3, para, TIMERS) };
+    accent::load();
+    rc
 }
 
 pub extern "C" fn wp3_wf_saved() -> i32 {

@@ -462,6 +462,11 @@ can't be read back. So the stub answers its own release:
   Stub header version 7 (Watch 3 Pro, still stub 35: nothing for the loader to gate) adds the crown hook: a crown
   click back the other way right after a finger scroll is no longer lost (`docs/recon.md`, "Crown reversal after a
   finger scroll").
+- Stub 37 (no ABI bump): one accent for the whole Watch 3 Pro (`docs/accent-color.md`, "One setting"). Stub header
+  version 9 adds field 26, a 48-byte table of twelve Thumb thunks (`r0` to `r11`) inside the stub, and field 27, the
+  face editor's color hook. `StubRam` grows by `accent_magic u32`, `accent_choice u8`, `accent_has_custom u8`,
+  `accent_custom u16` (the accent setting, read from `accent.cfg` at boot; the loader updates it on each save). Ops 1
+  to 4 keep their records; op 2 and op 4 also set the face's color on a Watch 3 Pro. The Watch Pro 2 stub is unchanged.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

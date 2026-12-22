@@ -1,4 +1,4 @@
-# Accent color (loader of 2026-12-13; the user's setting from the loader of 2026-12-18, no ABI bump)
+# Accent color (loader of 2026-12-13; the user's setting from the loader of 2026-12-18, no ABI bump; one setting for the whole Watch 3 Pro from stub 37)
 
 An app can read the active watch face and the accent color the user picked for it in the face editor
 (long press the face -> its gear -> **Colour**). Stock side: `docs/recon.md`, "Watch face boot guard" (the
@@ -20,10 +20,27 @@ shade may read darker than on the watch).
 
 ## Watch 3 Pro
 
-The same entry layout on 1.0.1.77, with the list at `0x38026CAC` (`wfguard::WP3`). Turning the crown in the
-Duskscape editor writes 1 to 7 to `+7`: orange, grey, red, yellow, green, cream, mint
-(`cmf_wp2_app::accent::PALETTE_WP3`, sampled from the editor's color dots in the emulator). The other faces' colors are
-not sampled.
+The same entry layout on 1.0.1.77, with the list at `0x38026CAC` (`wfguard::WP3`). The face editor writes 1 to 7
+to `+7` (index + 1; 0 = never set, and each themed layer then uses its own default). The colors are one firmware table
+for every stock face, not the face's: `0x1023531A`, read by `0x100D2C74` (`docs/recon.md`, "Face colors and the stock
+orange"):
+
+| +7 | Name | RGB565 |
+|---|---|---|
+| 1 | Orange | `0xFA23` (the stock accent) |
+| 2 | Grey | `0x5AEC` |
+| 3 | Red | `0xD0C4` |
+| 4 | Yellow | `0xFE20` |
+| 5 | Green | `0x1D8B` |
+| 6 | Cream | `0xF719` |
+| 7 | Mint | `0xD73A` |
+
+A face has a Colour page when bit `0x02` of its entry's `att` byte (`+4`) is set: of the seven stock faces, Duskscape
+(`0x112`, att `0x0A`) and CitrusDash (`0x113`, att `0x0E`). Lumen Beam (`0x114`), Vive Lite, BriqBot, Rainbow Lollipop
+and DataPulse (`0x335` to `0x338`) have att `0x08` and keep their own colors. `wp2_core::accent::FACE_WP3` and
+`cmf_wp2_app::accent::PALETTE_WP3` hold the table; the earlier values sampled from the editor's dots were the emulator's
+dimmed shades. The emulator draws CitrusDash's tint with red and blue swapped (orange shows blue, grey stays grey),
+while the face picker's preview of it is orange: an emulator quirk, not checked on a watch.
 
 ## The call
 
@@ -131,10 +148,10 @@ loader for the palette (op 3), so a later loader can add colors without an app u
 ### What Follow face draws
 
 The face's color as RGB565 when its palette is known (`wp2_core::accent::face_rgb`): every Watch Pro 2 face, read
-with the Activity Mood palette (as the SDK's `Face::color` does), and the Watch 3 Pro's Duskscape face. The Watch Pro 2
+with the Activity Mood palette (as the SDK's `Face::color` does), and every Watch 3 Pro face with a Colour page (the firmware table above). The Watch Pro 2
 values are the sampled ones with the emulator's dimming undone (`FACE_WP2`: the emulator shows white as 160 of 255, so
-each channel times 255/160, capped), so the watch gets the face's real color; the Watch 3 Pro samples reach full
-scale and are used as sampled. Any other face, or none set: the stock accent, reported as source 3.
+each channel times 255/160, capped), so the watch gets the face's real color; the Watch 3 Pro values come from the
+firmware. Any other face, or none set: the stock accent, reported as source 3.
 
 ### Ops 1 to 4
 
@@ -186,8 +203,45 @@ accent::on_accent(s.rgb);                   // stock::BLACK or stock::WHITE for 
 ### Where the loader uses it
 
 The Watch Pro 2's Apps menu title ("Apps") draws in the effective accent. Its red Delete button stays red: it means
-danger, not the accent. The Watch 3 Pro shows apps as rows in the stock app list (stub 21), which draws no accent, so
-nothing else changes there.
+danger, not the accent. From stub 37 the Watch 3 Pro's own screens draw in the effective accent too (next section).
+
+## One setting (Watch 3 Pro, stub 37, stub header version 9)
+
+On the Watch 3 Pro the accent is one setting for the whole watch: FMC apps, the watch face and the stock screens.
+
+- **Accent to face.** When the user picks a color in the Accent app or on FMC Companion's Accent page (op 2 or op 4
+  with a color or Custom), the loader also sets the active face's color to the nearest of the seven face colors (CIE76
+  ΔE on Lab, `wp2_core::accent::nearest_face_wp3`; Teal gives Mint, Amber gives Yellow, Orange and Red give
+  themselves), through the stock `set_color` (`0x100D5A94`, which refuses photo faces) and the stock save of the face
+  list (`WfmPara_Save`, `0x100D577C`): the same calls the editor makes. Only when the face has a Colour page and its
+  color differs, so one pick is at most one write. Follow face changes nothing on the face.
+- **Face to accent.** When the user picks a color in the stock face editor, the stub's hook on the editor's
+  `set_color` call (`0x101CF128`) sees the entry change from a set color to another and switches the accent setting to
+  Follow face (one `accent.cfg` write, only if it was something else). The accent then is the face's color. The
+  editor's call when it opens (with the current color, or the default when none was set) changes nothing.
+- **No loop.** The loader's own face write calls `set_color` directly, not through the editor's call site, so the hook
+  never sees it; the hook writes only the setting, never the face.
+- **One source of truth.** `accent.cfg` stays the setting; the stub reads it once at boot into `StubRam`
+  (`accent_magic` `"WPAC"`, `accent_choice`, `accent_has_custom`, `accent_custom`) and the loader keeps that copy
+  current with each save, so the stock UI and the loader read the same value without touching NAND per frame.
+
+### The stock screens
+
+The stock UI's accent is one color, `0xFA23`, loaded with `movw rN, #0xFA23` at 75 places (no other shade of it exists
+in the code). The patcher (`firmware.py` `WP3_ACCENT_SITES`) replaces 68 of them with a `bl` to the stub's thunk for
+`rN` (`accent.rs THUNKS`, one per register `r0` to `r11`), which loads the effective accent (`Effective::new`, the
+same rule as op 1) and keeps every other register and the flags. That covers the time pickers (alarm, AOD, sleep, Do
+Not Disturb, screen timeouts), selection rings, the face editor's ring, the Active Score marker, calculator operators,
+highlighted tabs and the like.
+
+Seven stay stock because the orange there is data, drawn next to fixed orange icons and legends: the calories text and
+chart series in Activity (`0x10075FC4`, `0x10075B44`), the nap bars of the sleep chart (`0x10064568`), the vitality
+bars (`0x1007EFA0`), the pressure chart series (`0x1009AC48`) and one more chart series (`0x1005CE58`). Warning red,
+battery colors and the like are other values and were never touched.
+
+Most orange on the stock screens is in bitmaps (app icons, the Activity flame, the sleep moon, the "No record" note)
+and stays orange: no code draws it. With Follow face on a face whose color is Grey, the stock screens draw grey, which
+reads less well than orange on black; pick a color in the Accent app for more contrast.
 
 ## For agents
 

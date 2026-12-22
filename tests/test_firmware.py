@@ -176,6 +176,31 @@ def wp3_stub_v8(crown=0x102BD2E9):
     return head + bytes(0x80 - len(head)) + entries + bytes(0x100)
 
 
+WP3_THUNKS = [0x102BD381 + 8 * r for r in range(12)]
+
+
+def wp3_stub_v9(table=0x102BD280 + 0x100, editor=0x102BD2ED, thunks=WP3_THUNKS):
+    """wp3_stub_v8 with the accent thunk table (in the stub's padding) and the editor hook after the notification
+    hooks."""
+    v9 = bytearray(b"WP3S" + struct.pack("<I", 9) + wp3_stub_v8()[8:0x70] + struct.pack("<2I", table, editor)
+                   + wp3_stub_v8()[0x78:])
+    at = table - 0x102BD280
+    if 0 <= at <= len(v9) - 48:
+        v9[at:at + 48] = struct.pack("<12I", *thunks)
+    return bytes(v9)
+
+
+def movw(reg, imm):
+    """Thumb-2 `movw rN, #imm`."""
+    hw1 = 0xF240 | (imm >> 11 & 1) << 10 | imm >> 12
+    hw2 = (imm >> 8 & 7) << 12 | reg << 8 | imm & 0xFF
+    return struct.pack("<HH", hw1, hw2)
+
+
+# the seven `movw rN, #0xFA23` of the stock image that stay stock (data colors, firmware.py WP3_ACCENT_SITES)
+WP3_ACCENT_KEPT = (0x1005D182, 0x1006478C, 0x10075DCA, 0x100760F4, 0x1007F172, 0x1007F210, 0x1009AF0C)
+
+
 def wp3_synthetic_app():
     """Zeros with the stock values at every site add_stub_wp3 checks, and a recognisable view table."""
     app = bytearray(firmware.WP3_STUB_OFFSET)
@@ -889,6 +914,87 @@ class FirmwareTest(unittest.TestCase):
         stale[at:at + 4] = bytes.fromhex("c4e90c21")
         with self.assertRaisesRegex(ValueError, "unexpected bytes"):
             firmware.add_stub_wp3(stale, wp3_stub_v7())
+
+    def wp3_v9_app(self):
+        app = bytearray(wp3_v4_synthetic_app())
+        for site, stock in firmware.WP3_GOAL_SITES:
+            struct.pack_into("<I", app, site - 0x10000000, stock)
+        at = firmware.WP3_CROWN_CALL - 0x10000000
+        app[at:at + 4] = firmware.WP3_STOCK_CROWN
+        for i, site in enumerate(firmware.WP3_ACCENT_SITES):
+            app[site - 0x10000000:site - 0x10000000 + 4] = movw(i % 12, firmware.WP3_STOCK_ACCENT)
+        at = firmware.WP3_EDITOR_CALL - 0x10000000
+        app[at:at + 4] = firmware.thumb_bl(firmware.WP3_EDITOR_CALL, firmware.WP3_STOCK_SET_COLOR)
+        for site, stock in (*firmware.WP3_NOTICE_CALLS, *self.notice_list_sites()):
+            app[site - 0x10000000:site - 0x10000000 + 4] = firmware.thumb_bl(site, stock)
+        struct.pack_into("<I", app, firmware.WP3_NOTICE_PROC_WORD - 0x10000000, firmware.WP3_NOTICE_PROC)
+        struct.pack_into("<I", app, firmware.WP3_NOTICE_LIST_CLOSE_WORD - 0x10000000, firmware.WP3_NOTICE_LIST_CLOSE)
+        return app
+
+    def test_thumb_movw_reg(self):
+        for reg in range(15):
+            self.assertEqual(firmware.thumb_movw_reg(movw(reg, 0xFA23), 0xFA23), reg)
+        self.assertIsNone(firmware.thumb_movw_reg(movw(3, 0xFA22), 0xFA23))
+        self.assertIsNone(firmware.thumb_movw_reg(movw(3, 0xFA23)[:2] + b"\x23\x83", 0xFA23))  # bit 15 of hw2
+        hw1, hw2 = struct.unpack("<HH", movw(3, 0xFA23))
+        self.assertIsNone(firmware.thumb_movw_reg(struct.pack("<HH", hw1 | 0x80, hw2), 0xFA23))  # movt
+
+    def test_wp3_v9_patches_the_accent_sites_and_the_editor(self):
+        app = self.wp3_v9_app()
+        out = bytearray(app)
+        firmware.add_stub_wp3(out, wp3_stub_v9())
+        for i, site in enumerate(firmware.WP3_ACCENT_SITES):
+            at = site - 0x10000000
+            self.assertEqual(out[at:at + 4], firmware.thumb_bl(site, WP3_THUNKS[i % 12] & ~1), hex(site))
+        at = firmware.WP3_EDITOR_CALL - 0x10000000
+        self.assertEqual(out[at:at + 4], firmware.thumb_bl(firmware.WP3_EDITOR_CALL, 0x102BD2EC))
+        # the crown hook of version 7 still goes in
+        at = firmware.WP3_CROWN_CALL - 0x10000000
+        self.assertEqual(out[at:at + 4], firmware.thumb_bl(firmware.WP3_CROWN_CALL, 0x102BD2E8))
+        # a v8 stub leaves every accent site and the editor call stock
+        v7 = bytearray(app)
+        firmware.add_stub_wp3(v7, wp3_stub_v8())
+        for site in (*firmware.WP3_ACCENT_SITES, firmware.WP3_EDITOR_CALL):
+            self.assertEqual(v7[site - 0x10000000:site - 0x10000000 + 4], app[site - 0x10000000:site - 0x10000000 + 4])
+
+    def test_wp3_v9_checks_the_header(self):
+        app = self.wp3_v9_app()
+        for bad in (wp3_stub_v9(table=0x102BD280 + 0x102),  # not 4-aligned
+                    wp3_stub_v9(table=0x102BD280 + 0x1C0 - 0x2C),  # runs past the stub
+                    wp3_stub_v9(editor=0x102BD2EC),  # no Thumb bit
+                    wp3_stub_v9(thunks=[*WP3_THUNKS[:11], 0x1025A0C1])):  # a thunk outside the stub
+            with self.assertRaisesRegex(ValueError, "stub header"):
+                firmware.add_stub_wp3(bytearray(app), bad)
+
+    def test_wp3_v9_refuses_stale_bytes(self):
+        app = self.wp3_v9_app()
+        site = firmware.WP3_ACCENT_SITES[5]
+        for insn in (movw(5, 0xFA24), movw(12, 0xFA23)):  # another color; a register with no thunk
+            stale = bytearray(app)
+            stale[site - 0x10000000:site - 0x10000000 + 4] = insn
+            with self.assertRaisesRegex(ValueError, "unexpected bytes"):
+                firmware.add_stub_wp3(stale, wp3_stub_v9())
+        stale = bytearray(app)
+        at = firmware.WP3_EDITOR_CALL - 0x10000000
+        stale[at:at + 4] = firmware.thumb_bl(firmware.WP3_EDITOR_CALL, firmware.WP3_STOCK_SET_COLOR + 4)
+        with self.assertRaisesRegex(ValueError, "unexpected bytes"):
+            firmware.add_stub_wp3(stale, wp3_stub_v9())
+
+    @skipUnless(STOCK_WP3 is not None, "needs the stock jx402_08 1.0.1.77 app.bin (or WP3_STOCK_APP)")
+    def test_wp3_stock_accent_sites(self):
+        img = STOCK_WP3
+        found = [0x10000000 + at for at in range(0, len(img) - 4, 2)
+                 if firmware.thumb_movw_reg(img[at:at + 4], firmware.WP3_STOCK_ACCENT) is not None]
+        # every `movw rN, #0xFA23` of the image is a patched site or one of the seven that stay stock
+        self.assertEqual(sorted(found), sorted(firmware.WP3_ACCENT_SITES + WP3_ACCENT_KEPT))
+        self.assertEqual(len(firmware.WP3_ACCENT_SITES), 68)
+        for site in firmware.WP3_ACCENT_SITES:
+            self.assertLess(firmware.thumb_movw_reg(img[site - 0x10000000:site - 0x10000000 + 4], 0xFA23), 12)
+        at = firmware.WP3_EDITOR_CALL - 0x10000000
+        self.assertEqual(img[at:at + 4], firmware.thumb_bl(firmware.WP3_EDITOR_CALL, firmware.WP3_STOCK_SET_COLOR))
+        out = firmware.patch_wp3(img, wp3_stub_v9())
+        firmware.check_acth(out)
+        self.assertEqual(out[at:at + 4], firmware.thumb_bl(firmware.WP3_EDITOR_CALL, 0x102BD2EC))
 
     @skipUnless(STOCK_WP3 is not None, "needs the stock jx402_08 1.0.1.77 app.bin (or WP3_STOCK_APP)")
     def test_wp3_stock_bytes_at_the_crown_site(self):

@@ -1,22 +1,30 @@
 //! ACCENT service: the active watch face and its accent color for apps, and the user's watch-wide accent
 //! (docs/accent-color.md). UI thread, like storage:: the app thread waits in `lv::submit` while this runs.
+//! On the Watch 3 Pro with stub 37 the setting lives in StubRam, where the stub draws the stock UI from it, and a pick
+//! here also sets the active face's color ("One setting").
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use wp2_core::accent::{self, Effective, Face, Saved};
 use wp2_core::wfguard::Device;
 
-use crate::plat::fs;
+use crate::plat::{stub_ram, HEAP_MODEL};
 
 /// WfmPara, the stock's face list in RAM (docs/recon.md, "Watch face boot guard"), per model.
 const DEVICE: Device = if cfg!(feature = "wp3") { wp2_core::wfguard::WP3 } else { wp2_core::wfguard::WP2 };
 const MODEL: u8 = cfg!(feature = "wp3") as u8;
 
-/// The user's setting, read from NAND once; `UNREAD` until then.
+/// The user's setting, read from NAND once; `UNREAD` until then. Only used when the stub keeps no copy (the Watch
+/// Pro 2, a Watch 3 Pro stub before 37).
 const UNREAD: u8 = 0xFF;
 static CHOICE: AtomicU8 = AtomicU8::new(UNREAD);
 static HAS_CUSTOM: AtomicBool = AtomicBool::new(false);
 static CUSTOM: AtomicU16 = AtomicU16::new(0);
 
 fn remember(s: Saved) {
+    let ram = stub_ram();
+    if ram.accent().is_some() {
+        ram.set_accent(s);
+        return;
+    }
     CUSTOM.store(s.custom.unwrap_or(0), Ordering::Relaxed);
     HAS_CUSTOM.store(s.custom.is_some(), Ordering::Relaxed);
     CHOICE.store(s.choice, Ordering::Relaxed);
@@ -27,57 +35,41 @@ fn face() -> Option<Face> {
     Face::parse(raw)
 }
 
-/// The saved setting: follow the face, nothing custom, when there is no file or it is damaged.
+/// The saved setting: the stub's copy when it keeps one (stub 37), else read from NAND once.
 pub fn saved() -> Saved {
+    if let Some(s) = stub_ram().accent() {
+        return s;
+    }
     let c = CHOICE.load(Ordering::Relaxed);
     if c != UNREAD {
         let custom = HAS_CUSTOM.load(Ordering::Relaxed).then(|| CUSTOM.load(Ordering::Relaxed));
         return Saved { choice: c, custom };
     }
-    let mut f: fs::File = [0; 0x2C];
-    // one byte more than a version 2 file, so a longer (foreign) file reads as damaged
-    let mut raw = [0u8; accent::SETTING_BYTES + 1];
-    let mut s = Saved::default();
-    if fs::open(&mut f, accent::SETTING_PATH, fs::READ) >= 0 {
-        let n = fs::read(&mut f, &mut raw);
-        if n > 0 {
-            s = accent::decode_setting(&raw[..n as usize]);
-        }
-        fs::close(&mut f);
-    }
+    let s = accent::nand::load(HEAP_MODEL);
     remember(s);
     s
 }
 
-/// Saves the setting: a new file, then renamed over the old one, as `svc::save`. Following the face with no custom
-/// color saved deletes the file.
 fn save(s: Saved) -> i32 {
-    fs::unlink(accent::SETTING_NEW);
-    if s == Saved::default() {
-        fs::unlink(accent::SETTING_PATH);
+    let rc = accent::nand::save(HEAP_MODEL, s);
+    if rc == 0 {
         remember(s);
-        return 0;
     }
-    let mut f: fs::File = [0; 0x2C];
-    if fs::open(&mut f, accent::SETTING_NEW, fs::WRITE | fs::CREATE) < 0 {
-        return -5;
-    }
-    let ok = fs::write(&mut f, &accent::encode_setting(s)) == accent::SETTING_BYTES as i32;
-    if fs::close(&mut f) < 0 || !ok {
-        fs::unlink(accent::SETTING_NEW);
-        return -5;
-    }
-    fs::unlink(accent::SETTING_PATH);
-    if fs::rename(accent::SETTING_NEW, accent::SETTING_PATH) < 0 {
-        return -5;
-    }
-    remember(s);
-    0
+    rc
 }
 
 /// The accent to draw now (the loader's own menu title uses it too).
 pub fn effective() -> Effective {
     Effective::new(saved(), MODEL, face().as_ref())
+}
+
+/// A pick of a color (not Follow face) also sets the active face to the nearest of its colors, the way the stock face
+/// editor sets it, so face and accent agree. Watch 3 Pro only (`DEVICE.set_color`); a face without a Colour page, or
+/// one already showing that color, is left alone, so a repeat pick writes nothing.
+fn sync_face(e: &Effective) {
+    if e.source == accent::SOURCE_USER && DEVICE.set_color != 0 {
+        unsafe { wp2_core::wfguard::set_face_color(&DEVICE, accent::nearest_face_wp3(e.rgb)) };
+    }
 }
 
 /// UI thread; `buf` is the whole ACCENT record in the app block, already range-checked by lv::submit.
@@ -121,6 +113,7 @@ pub fn execute(buf: &mut [u8]) -> i32 {
                     return rc;
                 }
             }
+            sync_face(&effective());
             effective().response(out);
             0
         }
