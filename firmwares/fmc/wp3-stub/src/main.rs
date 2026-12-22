@@ -6,10 +6,12 @@
 // and adds a view-table record for the view (src/wp2apps/firmware.py, GUARD_WP3, WP3_APPLIST, add_stub_wp3). Version 3 adds the boot hook
 // (StubRam in the top 4 KiB of the ResFbHeap, which the patch shrinks by that much) and the install channel (ble.rs).
 // Version 4 (stub 32) adds the app widget (card.rs): the patch puts it into a copy of the widget registry and adds the
-// app page views `page_view_base + slot` with the same view proc as the menu view.
+// app page views `page_view_base + slot` with the same view proc as the menu view. Version 7 clears the crown's
+// leftover vertical scroll sum, so a crown click back after a finger scroll is not lost (crown.rs).
 mod applist;
 mod ble;
 mod card;
+mod crown;
 mod fs;
 mod goal;
 mod menu;
@@ -48,6 +50,8 @@ pub struct Header {
     goal_click: extern "C" fn(*mut u8),
     /// version 6: the full-size app widget's registry entry, the id after `widget`'s (card.rs)
     widget_full: &'static card::WgtReg,
+    /// version 7: replaces `strd r2, r1, [r4, #0x34]` in the indev proc's vertical crown branch (crown.rs)
+    crown: unsafe extern "C" fn(),
 }
 
 unsafe impl Sync for Header {}
@@ -56,7 +60,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 6,
+    version: 7,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -73,6 +77,7 @@ pub static HEADER: Header = Header {
     goal_destroy: goal::wp3_goal_destroy,
     goal_click: goal::wp3_goal_click,
     widget_full: &card::WIDGET_FULL,
+    crown: crown::wp3_crown_vertical,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;

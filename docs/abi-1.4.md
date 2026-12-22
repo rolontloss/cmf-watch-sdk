@@ -459,6 +459,9 @@ can't be read back. So the stub answers its own release:
   `WIDGET_FULL` gets a 374 px card of its own (`wgt_reg` id `0x19`, stub header version 6), where a `code` record is
   a round card. The loader takes a `code` record only on stub 35 or later
   (`widget::first_stub`), `-22` before.
+  Stub header version 7 (Watch 3 Pro, still stub 35: nothing for the loader to gate) adds the crown hook: a crown
+  click back the other way right after a finger scroll is no longer lost (`docs/recon.md`, "Crown reversal after a
+  finger scroll").
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
