@@ -934,6 +934,8 @@ pub const WP3: Model = Model {
         proto::MSG as u32,
         proto::PING as u32,
         proto::PUSH as u32,
+        // stub 36: the seen list (notice.rs); its jump table entry is the default branch, as every one here
+        proto::SEEN as u32,
     ],
     // source: own (jump table entry -> `bl 0x100CD7EC`, log string app_set_not_disturb_info)
     dnd_opcode: Some(0x90A2),

@@ -14,7 +14,7 @@ import zlib
 
 from bleak.exc import BleakError
 
-from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths
+from . import blegatt, build, channel, firmware, h4, icon, icons, install, link, package, paths
 
 
 def cmd_pack(args):
@@ -304,6 +304,25 @@ def cmd_remove(args):
     print(json.dumps({"removed": slot_name(args.slot)}))
 
 
+def cmd_icons(args):
+    if args.action == "pack":
+        entries = icons.from_dir(args.folder)
+        data = icons.build(entries)
+        args.output.write_bytes(data)
+        print(json.dumps({"icons": len(entries), "bytes": len(data)}))
+        return
+
+    async def run(s):
+        if args.action == "install":
+            await icons.install(s, args.pack.read_bytes())
+            return {"installed": "icons"}
+        if args.action == "remove":
+            await icons.remove(s)
+            return {"removed": "icons"}
+        return {"seen": await icons.seen(s)}
+    print(json.dumps(asyncio.run(with_watch(args, run))))
+
+
 def cmd_list(args):
     async def both(s):
         stub = await install.stub(s)
@@ -583,6 +602,22 @@ def parser():
     where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
     where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
     sub.set_defaults(handler=cmd_widget)
+    icons_cmd = commands.add_parser("icons", help="Notification icon pack (stub 36, Watch 3 Pro, docs/notifications.md)")
+    actions = icons_cmd.add_subparsers(dest="action", required=True)
+    sub = actions.add_parser("pack", help="Build a pack from <app id>.png files (names from names.txt)")
+    sub.add_argument("folder", type=Path)
+    sub.add_argument("--output", type=Path, required=True)
+    sub.set_defaults(handler=cmd_icons)
+    for name, help_ in (("install", "Install a pack over BLE; the next popup shows it"),
+                        ("remove", "Delete the pack: the stock icons again"),
+                        ("seen", "The app ids the watch has had notifications from (personal data)")):
+        sub = actions.add_parser(name, help=help_)
+        if name == "install":
+            sub.add_argument("pack", type=Path)
+        where = sub.add_mutually_exclusive_group(required=True)
+        where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
+        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
+        sub.set_defaults(handler=cmd_icons)
     scan = commands.add_parser("scan", help="List nearby CMF watches (read-only; address redacted by default)")
     scan.add_argument("--timeout", type=float, default=5.0)
     scan.add_argument("--show-address", action="store_true")

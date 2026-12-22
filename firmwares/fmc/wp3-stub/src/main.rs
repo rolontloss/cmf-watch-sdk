@@ -8,6 +8,8 @@
 // Version 4 (stub 32) adds the app widget (card.rs): the patch puts it into a copy of the widget registry and adds the
 // app page views `page_view_base + slot` with the same view proc as the menu view. Version 7 clears the crown's
 // leftover vertical scroll sum, so a crown click back after a finger scroll is not lost (crown.rs).
+// Version 8 (stub 36) adds the notification hooks (notice.rs): the ANCS Notification Source and Data Source calls,
+// the attribute request and the message popup's proc word.
 mod applist;
 mod ble;
 mod card;
@@ -15,6 +17,7 @@ mod crown;
 mod fs;
 mod goal;
 mod menu;
+mod notice;
 
 use core::ffi::c_void;
 use wp2_core::model;
@@ -52,6 +55,12 @@ pub struct Header {
     widget_full: &'static card::WgtReg,
     /// version 7: replaces `strd r2, r1, [r4, #0x34]` in the indev proc's vertical crown branch (crown.rs)
     crown: unsafe extern "C" fn(),
+    /// version 8 (stub 36, notice.rs): the Notification Source and Data Source calls, the attribute request and the
+    /// message popup's proc
+    notice_ns: extern "C" fn(u32, *const u8) -> u32,
+    notice_request: extern "C" fn(u32, u32),
+    notice_ds: extern "C" fn(u32, *const u8, u32) -> u32,
+    notice_proc: extern "C" fn(u32, u32, u32, *mut u8) -> i32,
 }
 
 unsafe impl Sync for Header {}
@@ -60,7 +69,7 @@ unsafe impl Sync for Header {}
 #[unsafe(link_section = ".header")]
 pub static HEADER: Header = Header {
     magic: *b"WP3S",
-    version: 7,
+    version: 8,
     wf_boot: wp3_wf_boot,
     wf_saved: wp3_wf_saved,
     power_down: wp3_power_down,
@@ -78,6 +87,10 @@ pub static HEADER: Header = Header {
     goal_click: goal::wp3_goal_click,
     widget_full: &card::WIDGET_FULL,
     crown: crown::wp3_crown_vertical,
+    notice_ns: notice::wp3_notice_ns,
+    notice_request: notice::wp3_notice_request,
+    notice_ds: notice::wp3_notice_ds,
+    notice_proc: notice::wp3_notice_proc,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;

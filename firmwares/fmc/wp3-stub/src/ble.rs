@@ -17,8 +17,9 @@ use wp2_core::aes;
 use wp2_core::chan::MSG_MAX;
 use wp2_core::layout::{
     blob_path, data_path, slot_path, widget_path, StubRam, APP_PAUSED, APP_SIZE, APP_V11, DIR, LOADER_ABI_MINOR,
-    LOADER_SIZE, LOADER_SLOT, STUB_VERSION,
+    ICON_SLOT, LOADER_SIZE, LOADER_SLOT, STUB_VERSION,
 };
+use wp2_core::notice;
 use wp2_core::model::WP3 as M;
 use wp2_core::pkg::{check_slot, crc32, file_size, parse_header, HEADER_SIZE, KIND_APP};
 use wp2_core::port::loader_model_ok;
@@ -253,6 +254,12 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             7
         }
         Ok(Request::Begin { slot, size, crc }) => status(out, begin(ram, slot, size, crc)),
+        // stub 36: no pack is no icon pack, so removing a missing one is fine (notice.rs)
+        Ok(Request::Delete(ICON_SLOT)) => {
+            fs::unlink(&slot_path(ICON_SLOT, false));
+            status(out, Status::Ok)
+        }
+        Ok(Request::Seen(index)) => crate::notice::seen(index, out),
         Ok(Request::Data { offset, bytes }) => {
             let s = data(ram, offset, bytes);
             out[1..5].copy_from_slice(&ram.xfer_written.to_le_bytes());
@@ -365,11 +372,16 @@ fn abort(ram: &mut StubRam) {
 
 fn begin(ram: &mut StubRam, slot: u8, size: u32, crc: u32) -> Status {
     // the loader while its view is open, or the running app's package, unless only a page behind the face holds them
-    if busy(ram, slot) && !behind_face(ram) {
+    if slot != ICON_SLOT && busy(ram, slot) && !behind_face(ram) {
         return Status::Busy;
     }
     let limit = if slot == LOADER_SLOT { LOADER_SIZE } else { APP_SIZE };
-    if (size as usize) < HEADER_SIZE || size > HEADER_SIZE as u32 + 2 * limit {
+    let (low, high) = if slot == ICON_SLOT {
+        (notice::HEAD as u32, notice::MAX_PACK)
+    } else {
+        (HEADER_SIZE as u32, HEADER_SIZE as u32 + 2 * limit)
+    };
+    if size < low || size > high {
         return Status::BadRequest;
     }
     abort(ram);
@@ -412,7 +424,13 @@ fn end(ram: &mut StubRam) -> Status {
     fs::close(&mut ram.file);
     let slot = ram.xfer_slot;
     let tmp = slot_path(slot, true);
-    let s = match verify(ram, &tmp) {
+    let checked = if slot == ICON_SLOT { verify_icons(ram, &tmp) } else { verify(ram, &tmp) };
+    let s = match checked {
+        Status::Ok if slot == ICON_SLOT => {
+            // the popup opens the pack for each notification and closes it, so it can be replaced at once
+            fs::unlink(&slot_path(slot, false));
+            if fs::rename(&tmp, &slot_path(slot, false)) < 0 { Status::Io } else { Status::Ok }
+        }
         Status::Ok => {
             if name(&slot_path(slot, false)) != name(&tmp) {
                 drop_data(slot);
@@ -424,11 +442,63 @@ fn end(ram: &mut StubRam) -> Status {
     };
     if s != Status::Ok {
         fs::unlink(&tmp);
-    } else if busy(ram, slot) {
+    } else if slot != ICON_SLOT && busy(ram, slot) {
         ram.reload = 1;
     }
     ram.xfer_state = 0;
     s
+}
+
+// Stub 36: the icon pack the popup will trust (notice.rs): the CRC of the whole file, then its header and index.
+fn verify_icons(ram: &mut StubRam, tmp: &[u8]) -> Status {
+    if fs::open(&mut ram.file, tmp, fs::READ) < 0 {
+        return Status::Io;
+    }
+    let s = scan_icons(ram);
+    fs::close(&mut ram.file);
+    s
+}
+
+fn scan_icons(ram: &mut StubRam) -> Status {
+    let size = ram.xfer_size;
+    let mut head = [0u8; notice::HEAD];
+    if !fs::read_exact(&mut ram.file, &mut head) {
+        return Status::Io;
+    }
+    let count = notice::pack_count(&head, size);
+    let (mut all, mut off) = (crc32(0, &head), notice::HEAD as u32);
+    // the index is checked entry by entry as it streams by: hashes ascending, names short, icons inside the file
+    let first = notice::HEAD as u32 + count.unwrap_or(0) as u32 * notice::ENTRY as u32;
+    let (mut ok, mut prev, mut entry, mut fill) = (count.is_some(), None::<u32>, [0u8; notice::ENTRY], 0usize);
+    while off < size {
+        let n = ((size - off) as usize).min(0x200 - 0x200 % notice::ENTRY);
+        let chunk = &mut ram.scratch[..n];
+        if !fs::read_exact(&mut ram.file, chunk) {
+            return Status::Io;
+        }
+        all = crc32(all, chunk);
+        let mut at = 0;
+        while ok && off + (at as u32) < first && at < n {
+            let take = (notice::ENTRY - fill).min(n - at);
+            entry[fill..fill + take].copy_from_slice(&chunk[at..at + take]);
+            fill += take;
+            at += take;
+            if fill == notice::ENTRY {
+                fill = 0;
+                ok = notice::index_ok(&entry, 1, size) && first <= u32::from_le_bytes(entry[4..8].try_into().unwrap())
+                    && prev.is_none_or(|p| u32::from_le_bytes(entry[0..4].try_into().unwrap()) > p);
+                prev = Some(u32::from_le_bytes(entry[0..4].try_into().unwrap()));
+            }
+        }
+        off += n as u32;
+    }
+    if all != ram.xfer_crc {
+        Status::Crc
+    } else if !ok {
+        Status::Invalid
+    } else {
+        Status::Ok
+    }
 }
 
 // the package name field, zeros if the file is missing

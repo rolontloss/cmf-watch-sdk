@@ -43,6 +43,7 @@ docs/ui-style.md how every screen looks and is built: native components, the Sto
 docs/accent-color.md the active watch face's accent color and the user's watch-wide accent setting (Accent::open, get/set; wire format, palette, agent notes)
 docs/bitmap-assets.md bitmap assets and phone-to-watch image streaming (wire format, limits, receiver)
 docs/emoji.md emoji for the stock notifications, built into the firmware (fw/emoji, ROM in flash, stub hook)
+docs/notifications.md iPhone notifications on the Watch 3 Pro: the ANCS hooks, the gate, the icon pack and SEEN
 docs/emulator-windows.md Windows emulator setup and the scripts/emu-demo-windows.py driver
 src/wp2apps/  Python CLI: package, inspect and install apps
 sdk/          Rust workspace: cmf-wp2-app crate and example apps

@@ -160,6 +160,12 @@ def wp3_stub_v7(crown=0x102BD2E9):
     return b"WP3S" + struct.pack("<I", 7) + v6[8:0x48] + struct.pack("<I", crown) + v6[0x4C:]
 
 
+def wp3_stub_v8():
+    """wp3_stub_v7 plus the four notification hooks (stub 36, notice.rs) after the crown hook."""
+    v7 = wp3_stub_v7()
+    return b"WP3S" + struct.pack("<I", 8) + v7[8:0x4C] + struct.pack("<4I", 0x102BD2E9, 0x102BD2ED, 0x102BD2F5, 0x102BD2F9) + v7[0x5C:]
+
+
 def wp3_synthetic_app():
     """Zeros with the stock values at every site add_stub_wp3 checks, and a recognisable view table."""
     app = bytearray(firmware.WP3_STUB_OFFSET)
@@ -886,6 +892,28 @@ class FirmwareTest(unittest.TestCase):
         firmware.check_acth(out)
         self.assertEqual(out[at:at + 4], firmware.thumb_bl(firmware.WP3_CROWN_CALL, 0x102BD2E8))
         self.assertEqual(out[at - 2:at] + out[at + 4:at + 6], bytes.fromhex("00212163"))
+
+    def test_wp3_v8_adds_the_notification_hooks(self):
+        out = bytearray(wp3_v4_synthetic_app())
+        for site, stock in firmware.WP3_GOAL_SITES:
+            struct.pack_into("<I", out, site - 0x10000000, stock)
+        for site, stock in firmware.WP3_NOTICE_CALLS:
+            out[site - 0x10000000:site - 0x10000000 + 4] = firmware.thumb_bl(site, stock)
+        struct.pack_into("<I", out, firmware.WP3_NOTICE_PROC_WORD - 0x10000000, firmware.WP3_NOTICE_PROC)
+        at = firmware.WP3_CROWN_CALL - 0x10000000
+        out[at:at + 4] = firmware.WP3_STOCK_CROWN
+        firmware.add_stub_wp3(out, wp3_stub_v8())
+        for (site, _), hook in zip(firmware.WP3_NOTICE_CALLS, (0x102BD2E9, 0x102BD2ED, 0x102BD2F5)):
+            self.assertEqual(out[site - 0x10000000:site - 0x10000000 + 4], firmware.thumb_bl(site, hook & ~1))
+        self.assertEqual(struct.unpack_from("<I", out, firmware.WP3_NOTICE_PROC_WORD - 0x10000000)[0], 0x102BD2F9)
+
+    @skipUnless(STOCK_WP3 is not None, "needs the stock jx402_08 1.0.1.77 app.bin (or WP3_STOCK_APP)")
+    def test_wp3_stock_bytes_at_every_v8_site(self):
+        img = STOCK_WP3
+        for site, stock in firmware.WP3_NOTICE_CALLS:
+            self.assertEqual(img[site - 0x10000000:site - 0x10000000 + 4], firmware.thumb_bl(site, stock))
+        self.assertEqual(struct.unpack_from("<I", img, firmware.WP3_NOTICE_PROC_WORD - 0x10000000)[0], firmware.WP3_NOTICE_PROC)
+        self.assertEqual(img.count(struct.pack("<I", firmware.WP3_NOTICE_PROC)), 1)
 
     def test_wp3_v4_adds_widget_registry_and_pages(self):
         app = wp3_v4_synthetic_app()

@@ -1,5 +1,5 @@
 use crate::chan::MSG_MAX;
-use crate::layout::{LOADER_SLOT, SHELL_SLOT, STUB_SLOT, WASM_SLOT};
+use crate::layout::{ICON_SLOT, LOADER_SLOT, SHELL_SLOT, STUB_SLOT, WASM_SLOT};
 
 pub const MAX_DATA: usize = 128;
 pub const INFO: u16 = 0x90A0;
@@ -15,6 +15,9 @@ pub const ANY_SLOT: u8 = 0xFF;
 pub const PING: u16 = 0x90A7;
 // stub 8, host -> stub: an app's widget record or start blob while it does not run (docs/widget-push.md)
 pub const PUSH: u16 = 0x90A8;
+// stub 36, host -> stub: [index]; reply [status, count, length, app id] (notice::seen_reply). 0x90A9 is the Watch 3
+// Pro's DATA
+pub const SEEN: u16 = 0x90AA;
 pub const PUSH_WIDGET: u8 = 0;
 pub const PUSH_BLOB: u8 = 1;
 // one write per slot and kind per minute: each one is a NAND write
@@ -48,10 +51,16 @@ pub enum Request<'a> {
     Msg { slot: u8, data: &'a [u8] },
     Ping,
     Push { slot: u8, kind: u8, data: &'a [u8] },
+    Seen(u8),
 }
 
 fn slot(raw: u8, slots: u8) -> Result<u8, Status> {
     if raw < slots || raw == LOADER_SLOT { Ok(raw) } else { Err(Status::BadRequest) }
+}
+
+// stub 36: BEGIN and DELETE also take the notification icon pack's slot; INFO does not (it has no package header)
+fn install_slot(raw: u8, slots: u8) -> Result<u8, Status> {
+    if raw == ICON_SLOT { Ok(raw) } else { slot(raw, slots) }
 }
 
 fn word(raw: &[u8], off: usize) -> u32 {
@@ -73,12 +82,13 @@ pub fn parse(c2: u16, payload: &[u8], slots: u8) -> Result<Request<'_>, Status> 
         (BEGIN, 9) if figos_slot(payload[0], false) => Ok(Request::Begin { slot: payload[0], size: word(payload, 1), crc: word(payload, 5) }),
         (DELETE, 1) if figos_slot(payload[0], false) => Ok(Request::Delete(payload[0])),
         (INFO, 1) => Ok(Request::Info(slot(payload[0], slots)?)),
-        (BEGIN, 9) => Ok(Request::Begin { slot: slot(payload[0], slots)?, size: word(payload, 1), crc: word(payload, 5) }),
+        (BEGIN, 9) => Ok(Request::Begin { slot: install_slot(payload[0], slots)?, size: word(payload, 1), crc: word(payload, 5) }),
         (DATA, 5..=0x84) => Ok(Request::Data { offset: word(payload, 0), bytes: &payload[4..] }),
         // the stock decrypt helper returns NULL for an empty plaintext, so END carries one dummy byte
         (END, 1) => Ok(Request::End),
-        (DELETE, 1) => Ok(Request::Delete(slot(payload[0], slots)?)),
+        (DELETE, 1) => Ok(Request::Delete(install_slot(payload[0], slots)?)),
         (PING, 1) => Ok(Request::Ping),
+        (SEEN, 1) => Ok(Request::Seen(payload[0])),
         // empty data removes the record; a widget record is the whole file: v1 (64 B) or, stub 10, a well-formed v2
         // (up to 128 B; an icon the package lacks is left out when the card is drawn); a blob up to MSG_MAX
         (PUSH, n) if n >= 2 && payload[0] < slots => match (payload[1], n - 2) {
@@ -124,6 +134,10 @@ mod tests {
         // the reserved slots keep their meaning whatever the count
         assert_eq!(super::parse(INFO, &[STUB_SLOT], 24), Ok(Request::StubVersion));
         assert_eq!(super::parse(DELETE, &[LOADER_SLOT], 24), Ok(Request::Delete(LOADER_SLOT)));
+        assert_eq!(super::parse(DELETE, &[ICON_SLOT], 24), Ok(Request::Delete(ICON_SLOT)));
+        assert_eq!(super::parse(INFO, &[ICON_SLOT], 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(SEEN, &[3], 24), Ok(Request::Seen(3)));
+        assert_eq!(super::parse(SEEN, &[], 24), Err(Status::BadRequest));
     }
 
     #[test]
