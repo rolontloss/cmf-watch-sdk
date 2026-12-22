@@ -8,8 +8,16 @@ of each notification and lays the popup out again:
 - the title in font36M, then the subtitle (the group or thread name) on its own line;
 - the full message, up to 1000 bytes, in a scrolling body instead of the stock 180;
 - the actions iOS offers ("Reply", "Mark as Read", "Clear") as pills that send PerformNotificationAction;
-- a notification removed on the phone closes its popup;
+- a notification removed on the phone closes its popup and leaves the watch's list;
 - every app notifies, not only the ones a phone app switched on.
+
+The notification list (swipe up from the face) gets the same treatment:
+
+- each card shows the app's icon and name, the title, the subtitle, then the stock preview and date;
+- a card's detail page shows the pack icon and the subtitle, and asks iOS for the whole message again (the watch
+  stores only 180 bytes, iOS keeps all of it), then adds the iPhone's action ("Reply", "Mark as Read") as a pill;
+- deleting a card on the watch, or Clear All, sends the negative action, so the iPhone clears it too; the action pill
+  sends the positive action and removes the card.
 
 Watch Pro 2 stubs refuse the icon slot and the seen command.
 
@@ -56,7 +64,7 @@ ids up to 62 bytes.
 
 ## How it works
 
-Four patches, all in `firmwares/fmc/wp3-stub/src/notice.rs`, addresses in `wp2_core::notice::wp3` (Watch 3 Pro
+Eleven patches, all in `firmwares/fmc/wp3-stub/src/notice.rs`, addresses in `wp2_core::notice::wp3` (Watch 3 Pro
 1.0.1.77):
 
 | Site | Stock | Hook |
@@ -65,10 +73,30 @@ Four patches, all in `firmwares/fmc/wp3-stub/src/notice.rs`, addresses in `wp2_c
 | `0x1003B252` `bl 0x1003AB2C` | attribute request (ids 0..5, MTU limits) | asks for ids 0..7: title and subtitle up to 64 bytes, message up to 1000 |
 | `0x1003A854` `bl 0x10039398` | Data Source parser | reassembles the reply (it comes in pieces with no header), keeps the extras, opens the gate and gives the stock parser a reply with ids 0..5 only, title and message cut to what it stores (it gives up at id 6) |
 | word `0x10001478` | popup `0x128` proc `0x10053FB5` | runs the stock proc, then on create and paint lays the popup out again from the extras; on close frees its fonts |
+| `0x1005F72C` `bl 0x10138C20` | end of the list's card builder, before the crown focus | relays the cards out: icon, app name, title, subtitle, as a flex column |
+| `0x100603B4` `bl 0x10138C20` | end of a card's detail page | pack icon, subtitle, the action pill, and the whole message fetched again |
+| `0x1005F338`, `0x1005FDDA`, `0x1005FE64` `bl 0x101C977C` | delete one stored notification | queues the negative action for it, then the stock delete |
+| `0x1005F3AA` `bl 0x101C979E` | Clear All | queues the negative action for every card, then the stock clear |
+| word `0x10218374` | list view close `0x1005EF8D` (descriptor `0x10218354` + 0x20) | the stock close, then the list counts as closed and its scaled icons are freed |
 
-The app name comes in iOS's GetAppAttributes reply, a moment after the popup is up. The BLE thread only stores it (the
-last 8 apps, in RAM); an lv_timer on the UI thread puts it on the app line when it lands, so an app's first
-notification shows "now" for a moment, later ones show the name at once. A pack name, when the pack has the app, wins.
+Each stored notification is bound to its uid, app, subtitle and actions by a fingerprint of its store slot (type,
+time, title), so the binding follows the slot as the store shifts its ages. Ten bindings, one per slot.
+
+The detail page fetches the message by posting the stock ANCS event 7 with the uid (`0x1003AD84`), the same path a new
+notification takes, so it waits its turn if the Control Point is busy. The Data Source hook recognizes the reply by
+its uid and keeps it from the stock parser, which already stored that notification.
+
+One lv_timer on the UI thread (`service`, every 100 ms) does the work the BLE thread must not touch:
+
+- it sends the queued actions one at a time when the Control Point is free;
+- it puts the fetched message on the detail page;
+- it deletes a card iOS removed and, when the list is open, builds the cards again (`0x1005F43C`, as the stock delete
+  pill does); while a detail page is up it waits, because the page's delete pill holds a store index;
+- it puts the app name on the popup's line. The name comes in iOS's GetAppAttributes reply, a moment after the popup
+  is up; the BLE thread only stores it (the last 8 apps, in RAM). An app's first notification shows "now" for a moment,
+  later ones show the name at once. A pack name, when the pack has the app, wins.
+
+Pack icons are scaled to the size of the stock icon they replace in the list and on the detail page.
 
 The popup only changes when the newest stored title matches the notification the stub holds, so anything else that
 opens the popup keeps the stock look.

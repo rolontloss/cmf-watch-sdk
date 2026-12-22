@@ -9,7 +9,8 @@
 // app page views `page_view_base + slot` with the same view proc as the menu view. Version 7 clears the crown's
 // leftover vertical scroll sum, so a crown click back after a finger scroll is not lost (crown.rs).
 // Version 8 (stub 36) adds the notification hooks (notice.rs): the ANCS Notification Source and Data Source calls,
-// the attribute request and the message popup's proc word.
+// the attribute request and the message popup's proc word, then the message list's card builder and detail page
+// ends, its delete calls and Clear All.
 mod applist;
 mod ble;
 mod card;
@@ -61,6 +62,12 @@ pub struct Header {
     notice_request: extern "C" fn(u32, u32),
     notice_ds: extern "C" fn(u32, *const u8, u32) -> u32,
     notice_proc: extern "C" fn(u32, u32, u32, *mut u8) -> i32,
+    /// the message list's cards and detail page, delete and Clear All (stage 2)
+    notice_list: extern "C" fn(*mut u8),
+    notice_detail: extern "C" fn(*mut u8),
+    notice_delete: extern "C" fn(u32),
+    notice_clear: extern "C" fn(),
+    notice_list_close: extern "C" fn(*mut u8),
 }
 
 unsafe impl Sync for Header {}
@@ -91,6 +98,11 @@ pub static HEADER: Header = Header {
     notice_request: notice::wp3_notice_request,
     notice_ds: notice::wp3_notice_ds,
     notice_proc: notice::wp3_notice_proc,
+    notice_list: notice::wp3_notice_list,
+    notice_detail: notice::wp3_notice_detail,
+    notice_delete: notice::wp3_notice_delete,
+    notice_clear: notice::wp3_notice_clear_all,
+    notice_list_close: notice::wp3_notice_list_close,
 };
 
 const HEAP_INIT_LO: u32 = model::WP3.stock_heap_init & 0xFFFF;

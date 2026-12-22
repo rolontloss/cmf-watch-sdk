@@ -8,6 +8,18 @@
 //   removes the notification it shows, then calls the stock handler;
 // - `wp3_notice_proc` wraps the message popup's proc: after the stock paint it lays the popup out as the iPhone
 //   does: the pack icon, the app's name, the title, the subtitle, the whole message, then the action buttons.
+// Stage 2 adds the message list (view 0x16) and its detail page:
+// - each stored notification is bound to the uid, app, subtitle and actions it came with (`Ext`, by a fingerprint of
+//   its store slot, so the binding survives the store shifting its ages);
+// - `wp3_notice_list` lays the cards out as the iPhone's: the app's icon and name, the title, the subtitle, then the
+//   stock preview and date; `wp3_notice_detail` puts the pack icon and the subtitle on the detail page, asks iOS for
+//   the whole message again (ANCS keeps it) and adds the iPhone's action as a pill;
+// - deleting on the watch (one card, or Clear All) sends the negative action, so the iPhone clears it too; a
+//   notification cleared on the iPhone leaves the watch's list (an open list is built again, as the stock delete
+//   pill does), held back while a detail page is up;
+// - `wp3_notice_list_close` wraps the list view's close: the list is gone, its icons are freed.
+// One lv_timer (`service`, UI thread) sends the queued actions one at a time, fills in the fetched message, applies
+// those removals and puts a late DisplayName on the popup.
 // Everything lives in one ResFbHeap block (StubRam.notice), taken at the first request. No block, no changes: each
 // hook then calls the stock as it was.
 use crate::fs::{self, File};
@@ -75,9 +87,44 @@ impl<const N: usize> Text<N> {
 
 const NAMES: usize = 8;
 const BODY_W: i32 = 340;
-// the DisplayName reply follows the popup by a few hundred ms: look for it every NAME_TICK_MS, NAME_TICKS times
-const NAME_TICK_MS: u32 = 150;
-const NAME_TICKS: u8 = 20;
+const SERVICE_MS: u32 = 100;
+const EXT: usize = S::STORE_SLOTS as usize;
+const ACTS: usize = 8;
+const LIST_ICONS: usize = EXT;
+const EVENT_DELETE: u32 = 33;
+const P_PAD_TOP: u32 = 0x10;
+const P_PAD_LEFT: u32 = 0x12;
+const P_PAD_RIGHT: u32 = 0x13;
+const FLAG_CLICKABLE: u32 = 2;
+const ROW_GAP: i32 = 8;
+const CARD_W: i32 = 0x182;
+// the detail page's stock delete pill: its callback (also reached from our action pill), size and color
+const DETAIL_DELETE_CB: u32 = 0x1005_FDA9;
+const STOCK_PILL: u32 = 0x3186;
+
+// a stored notification's extras (stage 2); `fp` 0 = free
+#[repr(C)]
+struct Ext {
+    fp: u32,
+    uid: u32,
+    app: u32,
+    flags: u8,
+    sub: Text<{ notice::SUBTITLE_MAX as usize + 4 }>,
+    positive: Text<24>,
+    line: Text<NAME_MAX>,
+}
+
+// a pack icon scaled to the stock list icon's size, shared by the cards of one app; `build` is the list build that last
+// used it (a build shows at most EXT apps, so an entry of an older build can go)
+#[repr(C)]
+struct ListIcon {
+    hash: u32,
+    w: u16,
+    h: u16,
+    px: u32,
+    dsc: [u32; 3],
+    build: u32,
+}
 
 #[repr(C)]
 struct State {
@@ -103,10 +150,9 @@ struct State {
     names: [(u32, Text<NAME_MAX>); NAMES],
     name_next: u8,
     line: Text<{ NAME_MAX + 8 }>,
-    // the line has the app's name; else `timer` (UI thread) looks for it until the DisplayName reply lands
+    // the line has the app's name; else `service` looks for it until the DisplayName reply lands
     line_named: u8,
-    timer: u32,
-    timer_ticks: u8,
+    service: u32,
     // the popup laid out: its data block, our fonts, objects and icon
     popup: u32,
     fonts_open: u8,
@@ -123,6 +169,26 @@ struct State {
     gate_mode: u8,
     seen_len: u16,
     seen: [u8; notice::SEEN_FILE_MAX],
+    // stage 2
+    ext: [Ext; EXT],
+    ext_next: u8,
+    acts: [(u32, u8); ACTS],
+    act_head: u8,
+    act_len: u8,
+    removals: [u32; ACTS],
+    removal_len: u8,
+    // a detail page is up (its delete pill holds a store index, so the store must not shift under it)
+    detail_up: u8,
+    // the list view's data block while the list is open (set by its build, cleared by its close)
+    list_view: u32,
+    list_build: u32,
+    list_icons: [ListIcon; LIST_ICONS],
+    detail_px: u32,
+    detail_dsc: [u32; 3],
+    detail_msg: u32,
+    refetch: u32,
+    detail_ready: u8,
+    detail: Text<{ notice::MESSAGE_MAX as usize + 4 }>,
 }
 
 fn state() -> Option<&'static mut State> {
@@ -181,6 +247,14 @@ pub extern "C" fn wp3_notice_ds(conn: u32, data: *const u8, len: u32) -> u32 {
     st.asm_len = (at + chunk.len()) as u16;
     let (n, unknown) = {
         let Some((_, r)) = notice::complete(&st.asm[..st.asm_len as usize]) else { return 1 };
+        // the detail page asked for this one again: only its message, nothing for the stock (it is stored already)
+        if st.refetch != 0 && r.uid == st.refetch {
+            st.detail.set(r.attrs[notice::MESSAGE as usize]);
+            st.refetch = 0;
+            st.detail_ready = 1;
+            st.asm_len = 0;
+            return 1;
+        }
         st.uid = r.uid;
         st.app.set(r.attrs[notice::APP_ID as usize]);
         st.title.set(r.attrs[notice::TITLE as usize]);
@@ -210,6 +284,7 @@ pub extern "C" fn wp3_notice_ds(conn: u32, data: *const u8, len: u32) -> u32 {
     if open || unknown {
         unsafe { core::ptr::write_volatile(gate, before) };
     }
+    bind(st);
     rc
 }
 
@@ -234,8 +309,7 @@ fn app_name(st: &mut State, chunk: &[u8]) {
     }
 }
 
-fn cached_name<'a>(st: &'a State, id: &[u8]) -> Option<&'a [u8]> {
-    let hash = notice::fnv1a32(id);
+fn cached_name(st: &State, hash: u32) -> Option<&[u8]> {
     st.names.iter().find(|(h, t)| *h == hash && t.len != 0).map(|(_, t)| t.get())
 }
 
@@ -249,6 +323,12 @@ pub extern "C" fn wp3_notice_ns(conn: u32, data: *const u8) -> u32 {
         if e.id == 2 {
             if st.popup != 0 && st.shown_uid == e.uid {
                 stock!(S::POPUP_CLOSE, fn(u32, u32) -> ())(S::POPUP_ID, 0);
+            }
+            // cleared on the iPhone: `service` takes it off the watch's list (UI thread)
+            let n = st.removal_len as usize;
+            if n < ACTS && ext_of_uid(st, e.uid).is_some() {
+                st.removals[n] = e.uid;
+                st.removal_len = (n + 1) as u8;
             }
         } else {
             let i = st.flag_next as usize % FLAGS;
@@ -335,8 +415,15 @@ pub fn seen(index: u8, out: &mut [u8]) -> usize {
 // The pack's entry for an app: (offset of its pixels, its name). Reads the header and the whole index each time:
 // the pack is small, popups are rare, and a pack the phone just replaced is picked up without a reboot.
 fn pack_entry(id: &[u8], name: &mut Text<NAME_MAX>) -> Option<u32> {
+    if id.is_empty() {
+        return None;
+    }
+    pack_entry_hash(notice::fnv1a32(id), name)
+}
+
+fn pack_entry_hash(want: u32, name: &mut Text<NAME_MAX>) -> Option<u32> {
     let mut f: File = [0; M.fs_file as usize];
-    if id.is_empty() || fs::open(&mut f, &slot_path(ICON_SLOT, false), fs::READ) < 0 {
+    if fs::open(&mut f, &slot_path(ICON_SLOT, false), fs::READ) < 0 {
         return None;
     }
     let found = (|| {
@@ -347,7 +434,6 @@ fn pack_entry(id: &[u8], name: &mut Text<NAME_MAX>) -> Option<u32> {
         // the whole file was checked at install (ble.rs verify_icons); here the header must still be one
         let count = notice::pack_count(&head, notice::MAX_PACK)?;
         // binary search over the index on disk, one entry read per step
-        let want = notice::fnv1a32(id);
         let (mut lo, mut hi) = (0usize, count);
         let mut e = [0u8; notice::ENTRY];
         while lo < hi {
@@ -361,7 +447,7 @@ fn pack_entry(id: &[u8], name: &mut Text<NAME_MAX>) -> Option<u32> {
             } else if hash > want {
                 hi = mid;
             } else {
-                let entry = notice::lookup(&e, 1, id)?;
+                let entry = notice::lookup_hash(&e, 1, want)?;
                 name.set(entry.name);
                 return Some(entry.offset);
             }
@@ -434,20 +520,24 @@ fn set_line(st: &mut State, name: &[u8]) {
     st.line_named = (n > 0) as u8;
 }
 
-fn stop_timer(st: &mut State) {
-    if st.timer != 0 {
-        stock!(M.lv_timer_del, fn(*mut u8) -> ())(st.timer as *mut u8);
-        st.timer = 0;
+fn ensure_service(st: &mut State) {
+    if st.service == 0 {
+        let t = stock!(M.lv_timer_create, fn(extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(
+            service,
+            SERVICE_MS,
+            core::ptr::null_mut(),
+        );
+        st.service = t as u32;
     }
 }
 
-// UI thread: puts the DisplayName on the app line once its reply lands, then stops
-extern "C" fn name_tick(_timer: *mut u8) {
+// UI thread, every SERVICE_MS for good (cheap when idle)
+extern "C" fn service(_timer: *mut u8) {
     let Some(st) = existing() else { return };
-    st.timer_ticks = st.timer_ticks.saturating_add(1);
+    // a DisplayName that landed after the popup went up
     if st.popup != 0 && st.line_obj != 0 && st.line_named == 0 {
         let mut name = Text::<NAME_MAX> { len: 0, bytes: [0; NAME_MAX] };
-        if let Some(n) = cached_name(st, st.app.get()) {
+        if let Some(n) = cached_name(st, notice::fnv1a32(st.app.get())) {
             name.set(n);
         }
         if name.len != 0 {
@@ -455,13 +545,54 @@ extern "C" fn name_tick(_timer: *mut u8) {
             stock!(M.lv_label_set_text, fn(Obj, *const u8) -> ())(st.line_obj as Obj, st.line.ptr());
         }
     }
-    if st.popup == 0 || st.line_named != 0 || st.timer_ticks >= NAME_TICKS {
-        stop_timer(st);
+    // the detail page's whole message
+    if st.detail_ready != 0 {
+        st.detail_ready = 0;
+        if st.detail_msg != 0 {
+            stock!(S::VLABEL_SET_STATIC, fn(Obj, *const u8) -> ())(st.detail_msg as Obj, st.detail.ptr());
+        }
+    }
+    // one action per tick, when the Control Point is free (its buffer must outlive the write: st.action)
+    if st.act_len != 0 && st.conn != 0 && unsafe { core::ptr::read_volatile(S::CP_BUSY as *const u8) } == 0 {
+        let (uid, positive) = st.acts[st.act_head as usize];
+        let req = notice::action_request(uid, positive != 0);
+        st.action[..6].copy_from_slice(&req);
+        stock!(S::CP_WRITE, fn(u32, *const u8, u32, u32) -> u32)(0, st.action.as_ptr(), 6, st.conn);
+        st.act_head = ((st.act_head as usize + 1) % ACTS) as u8;
+        st.act_len -= 1;
+    }
+    // cleared on the iPhone: off the store (property 0x4C), then an open list is built again. The popup shows the
+    // newest record and closes itself if iOS removed that one; a detail page waits.
+    if st.removal_len != 0 && st.detail_up == 0 {
+        let n = (st.removal_len as usize).min(ACTS);
+        st.removal_len = 0;
+        let mut deleted = false;
+        for k in 0..n {
+            let uid = st.removals[k];
+            if let Some(i) = ext_of_uid(st, uid) {
+                let age = age_of_fp(st.ext[i].fp);
+                st.ext[i].fp = 0;
+                if let Some(age) = age {
+                    stock!(S::DELETE | 1, fn(u32) -> ())(u32::from(age) - 1);
+                    deleted = true;
+                }
+            }
+        }
+        if deleted && st.list_view != 0 {
+            stock!(S::LIST_BUILD, fn(u32) -> ())(st.list_view);
+        }
+    }
+}
+
+fn queue_action(st: &mut State, uid: u32, positive: bool) {
+    let n = st.act_len as usize;
+    if n < ACTS {
+        st.acts[(st.act_head as usize + n) % ACTS] = (uid, positive as u8);
+        st.act_len = (n + 1) as u8;
     }
 }
 
 fn closed(st: &mut State) {
-    stop_timer(st);
     // the stock close deleted the screen and every object on it, ours too; the fonts go after them
     if st.fonts_open != 0 {
         stock!(S::FONT_CLOSE, fn(*mut u8) -> ())(st.small.as_mut_ptr());
@@ -478,12 +609,104 @@ fn closed(st: &mut State) {
     st.buttons = [0; 2];
 }
 
+// ---- the store ----
+
+fn slot_of_age(age: u8) -> Option<u32> {
+    (0..S::STORE_SLOTS).map(|i| S::STORE + i * S::STORE_STRIDE).find(|&a| unsafe { *(a as *const u8) } == age)
+}
+
+fn title_at(slot: u32) -> &'static [u8] {
+    let t = unsafe { core::slice::from_raw_parts((slot + S::STORE_TITLE) as *const u8, S::STORE_TITLE_MAX) };
+    &t[..t.iter().position(|&b| b == 0).unwrap_or(t.len())]
+}
+
 // the newest stored notification's title, as the stock paint shows it
 fn newest_title() -> Option<&'static [u8]> {
-    (0..S::STORE_SLOTS).map(|i| S::STORE + i * S::STORE_STRIDE).find(|&a| unsafe { *(a as *const u8) } == 1).map(|a| {
-        let t = unsafe { core::slice::from_raw_parts((a + S::STORE_TITLE) as *const u8, S::STORE_TITLE_MAX) };
-        &t[..t.iter().position(|&b| b == 0).unwrap_or(t.len())]
+    slot_of_age(1).map(title_at)
+}
+
+// the type, time and title of a slot (not its flags byte, which the stock may change); never 0
+fn fingerprint(slot: u32) -> u32 {
+    let b = unsafe { core::slice::from_raw_parts(slot as *const u8, S::STORE_MESSAGE as usize) };
+    let mut key = [0u8; 1 + S::STORE_MESSAGE as usize - 4];
+    key[0] = b[1];
+    key[1..].copy_from_slice(&b[4..]);
+    notice::fnv1a32(&key) | 1
+}
+
+fn age_of_fp(fp: u32) -> Option<u8> {
+    (0..S::STORE_SLOTS).map(|i| S::STORE + i * S::STORE_STRIDE).find_map(|a| {
+        let age = unsafe { *(a as *const u8) };
+        (age != 0 && fingerprint(a) == fp).then_some(age)
     })
+}
+
+fn ext_of_age(st: &State, age: u8) -> Option<usize> {
+    let fp = fingerprint(slot_of_age(age)?);
+    st.ext.iter().position(|e| e.fp == fp)
+}
+
+fn ext_of_uid(st: &State, uid: u32) -> Option<usize> {
+    st.ext.iter().position(|e| e.fp != 0 && e.uid == uid)
+}
+
+// after the stock parse: bind the extras to the slot it stored them in (none when the gate or the store dropped it)
+fn bind(st: &mut State) {
+    let Some(slot) = slot_of_age(1) else { return };
+    let t = title_at(slot);
+    if !(st.title.get().starts_with(t) && (!t.is_empty() || st.title.len == 0)) {
+        return;
+    }
+    let fp = fingerprint(slot);
+    let i = match st.ext.iter().position(|e| e.fp == fp) {
+        Some(i) => i,
+        None => match st.ext.iter().position(|e| e.fp == 0 || age_of_fp(e.fp).is_none()) {
+            Some(i) => i,
+            None => {
+                let i = st.ext_next as usize % EXT;
+                st.ext_next = st.ext_next.wrapping_add(1);
+                i
+            }
+        },
+    };
+    let flags = flags_of(st, st.uid);
+    let e = &mut st.ext[i];
+    e.fp = fp;
+    e.uid = st.uid;
+    e.app = notice::fnv1a32(st.app.get());
+    e.flags = flags;
+    e.sub.set(st.subtitle.get());
+    e.positive.set(st.positive.get());
+    e.line.len = 0;
+}
+
+// deleted on the watch: the iPhone clears it too (the negative action, when the app offers one)
+fn forget(st: &mut State, age: u8) {
+    if let Some(i) = ext_of_age(st, age) {
+        let (uid, flags) = (st.ext[i].uid, st.ext[i].flags);
+        st.ext[i].fp = 0;
+        if flags & notice::FLAG_NEGATIVE != 0 {
+            queue_action(st, uid, false);
+        }
+    }
+}
+
+/// Replaces the `bl DELETE` of the list's delete paths and the detail page's delete pill.
+pub extern "C" fn wp3_notice_delete(index: u32) {
+    if let Some(st) = existing() {
+        forget(st, (index % S::STORE_SLOTS + 1) as u8);
+    }
+    stock!(S::DELETE | 1, fn(u32) -> ())(index);
+}
+
+/// Replaces the `bl CLEAR_ALL` of the list's Clear All button.
+pub extern "C" fn wp3_notice_clear_all() {
+    if let Some(st) = existing() {
+        for age in 1..=S::STORE_SLOTS as u8 {
+            forget(st, age);
+        }
+    }
+    stock!(S::CLEAR_ALL | 1, fn() -> ())();
 }
 
 fn prop(obj: Obj, p: u32, v: u32) {
@@ -530,7 +753,7 @@ fn layout(st: &mut State, d: Obj) {
         if load_icon(st, offset) {
             stock!(M.simple_img_set_src, fn(Obj, *const u32) -> ())(icon, st.icon_dsc.as_ptr());
         }
-    } else if let Some(n) = cached_name(st, &id[..id_len]) {
+    } else if let Some(n) = cached_name(st, notice::fnv1a32(&id[..id_len])) {
         name.set(n);
     }
     align(icon, TOP_MID, 0, 22);
@@ -545,15 +768,7 @@ fn layout(st: &mut State, d: Obj) {
         align(l, TOP_MID, 0, 80);
     }
     set_text(st.line_obj as Obj, st.line.ptr());
-    if st.line_named == 0 && st.timer == 0 {
-        let t = stock!(M.lv_timer_create, fn(extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(
-            name_tick,
-            NAME_TICK_MS,
-            core::ptr::null_mut(),
-        );
-        st.timer = t as u32;
-        st.timer_ticks = 0;
-    }
+    ensure_service(st);
     if st.fonts_open != 0 {
         prop(title, P_TEXT_FONT, st.big.as_ptr() as u32);
     }
@@ -615,15 +830,355 @@ fn button(st: &State, cont: Obj, which: usize, font: u32) -> Obj {
     b
 }
 
-// A button: PerformNotificationAction through the stock Control Point write, then the popup closes. iOS answers
-// with Removed, which the stock ignores and the NS hook uses to close a popup still showing it.
+// A button: PerformNotificationAction (queued: `service` writes it), then the popup closes. iOS answers with Removed,
+// which the stock ignores; the NS hook closes a popup still showing it and takes the card off the list.
 extern "C" fn action(e: *mut u8) {
     let which = stock!(M.lv_event_get_user_data, fn(*mut u8) -> *mut u8)(e) as usize;
     let Some(st) = existing() else { return };
-    if st.conn != 0 && unsafe { core::ptr::read_volatile(S::CP_BUSY as *const u8) } == 0 {
-        let req = notice::action_request(st.shown_uid, which == 0);
-        st.action[..6].copy_from_slice(&req);
-        stock!(S::CP_WRITE, fn(u32, *const u8, u32, u32) -> u32)(0, st.action.as_ptr(), 6, st.conn);
-    }
+    queue_action(st, st.shown_uid, which == 0);
     stock!(S::POPUP_CLOSE, fn(u32, u32) -> ())(S::POPUP_ID, 0);
+}
+
+// ---- the message list and its detail page (stage 2) ----
+
+fn child(o: Obj, i: u32) -> Obj {
+    stock!(M.lv_obj_get_child, fn(Obj, i32) -> Obj)(o, i as i32)
+}
+
+fn child_count(o: Obj) -> u32 {
+    stock!(M.lv_obj_get_child_cnt, fn(Obj) -> u32)(o)
+}
+
+fn user_data(o: Obj) -> u32 {
+    unsafe { *(o.add(0x10) as *const u32) }
+}
+
+// moves a child within its parent's child list (lv_obj_t spec_attr: children, child count), before any layout runs
+fn move_child(parent: Obj, from: u32, to: u32) {
+    let spec = unsafe { *(parent.add(8) as *const *mut u32) };
+    if spec.is_null() {
+        return;
+    }
+    let (children, count) = unsafe { (*spec as *mut Obj, *spec.add(1)) };
+    if from >= count || to >= count || from == to {
+        return;
+    }
+    let list = unsafe { core::slice::from_raw_parts_mut(children, count as usize) };
+    if from > to {
+        list[to as usize..=from as usize].rotate_right(1);
+    } else {
+        list[from as usize..=to as usize].rotate_left(1);
+    }
+}
+
+// a column; `cross` places the items and the column itself (a column's one track is as wide as its widest item)
+fn flex(o: Obj, cross: u32) {
+    stock!(M.lv_obj_set_flex_flow, fn(Obj, u32) -> ())(o, FLEX_COLUMN);
+    stock!(M.lv_obj_set_flex_align, fn(Obj, u32, u32, u32) -> ())(o, FLEX_START, cross, cross);
+}
+
+fn on_delete(o: Obj, cb: extern "C" fn(*mut u8)) {
+    stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(
+        o, cb, EVENT_DELETE, core::ptr::null_mut());
+}
+
+// a label in the list's own title style (font and size of the stock card title)
+fn styled_label(parent: Obj, view: Obj, style: usize, text: *const u8, color: u32) -> Obj {
+    let l = stock!(M.lv_label_create, fn(Obj) -> Obj)(parent);
+    stock!(S::ADD_STYLE, fn(Obj, *mut u8, u32) -> ())(l, unsafe { view.add(style) }, 0);
+    stock!(M.lv_obj_set_size, fn(Obj, i32, i32) -> ())(l, CARD_W, CONTENT);
+    prop(l, P_TEXT_COLOR, color);
+    stock!(M.lv_label_set_text, fn(Obj, *const u8) -> ())(l, text);
+    l
+}
+
+// the pack's 48 px icon of an app, scaled into `px` (w x h); false without a pack entry
+fn read_icon(hash: u32, w: usize, h: usize, px: *mut u8) -> bool {
+    let mut name = Text::<NAME_MAX> { len: 0, bytes: [0; NAME_MAX] };
+    let Some(offset) = pack_entry_hash(hash, &mut name) else { return false };
+    let full = crate::alloc(notice::ICON);
+    if full.is_null() {
+        return false;
+    }
+    let mut f: File = [0; M.fs_file as usize];
+    let mut ok = false;
+    if fs::open(&mut f, &slot_path(ICON_SLOT, false), fs::READ) >= 0 {
+        let buf = unsafe { core::slice::from_raw_parts_mut(full, notice::ICON as usize) };
+        ok = fs::seek(&mut f, offset) == 0 && fs::read_exact(&mut f, buf);
+        fs::close(&mut f);
+        if ok {
+            let out = unsafe { core::slice::from_raw_parts_mut(px, w * h * 2) };
+            notice::scale_icon(buf, w, h, out);
+        }
+    }
+    crate::free(full);
+    ok
+}
+
+fn sized(header: u32) -> Option<(usize, usize)> {
+    let (w, h) = notice::img_size(header);
+    (w > 0 && h > 0 && w <= notice::SCALE_MAX && h <= notice::SCALE_MAX).then_some((w, h))
+}
+
+fn list_icon(st: &mut State, hash: u32, header: u32) -> Option<*const u32> {
+    let (w, h) = sized(header)?;
+    let build = st.list_build;
+    if let Some(e) = st.list_icons.iter_mut().find(|e| e.px != 0 && e.hash == hash && e.w as usize == w && e.h as usize == h) {
+        e.build = build;
+        return Some(e.dsc.as_ptr());
+    }
+    let i = st.list_icons.iter().position(|e| e.px == 0).or_else(|| st.list_icons.iter().position(|e| e.build != build))?;
+    if st.list_icons[i].px != 0 {
+        crate::free(st.list_icons[i].px as *mut u8);
+        st.list_icons[i].px = 0;
+    }
+    let px = crate::alloc((w * h * 2) as u32);
+    if px.is_null() {
+        return None;
+    }
+    if !read_icon(hash, w, h, px) {
+        crate::free(px);
+        return None;
+    }
+    let e = &mut st.list_icons[i];
+    *e = ListIcon {
+        hash,
+        w: w as u16,
+        h: h as u16,
+        px: px as u32,
+        dsc: [4 | (w as u32) << 10 | (h as u32) << 21, (w * h * 2) as u32, px as u32],
+        build,
+    };
+    Some(e.dsc.as_ptr())
+}
+
+// the app line of a card: the pack's name, else the DisplayName iOS sent (kept in the Ext, the vlabel keeps a pointer)
+fn card_line(st: &mut State, i: usize) {
+    let hash = st.ext[i].app;
+    let mut name = Text::<NAME_MAX> { len: 0, bytes: [0; NAME_MAX] };
+    if pack_entry_hash(hash, &mut name).is_none() {
+        if let Some(n) = cached_name(st, hash) {
+            name.set(n);
+        }
+    }
+    st.ext[i].line.set(name.get());
+}
+
+/// Replaces `bl FOCUS(container)` at the end of the card builder: the cards as the iPhone's, then the stock focus.
+pub extern "C" fn wp3_notice_list(cont: Obj) {
+    if let Some(st) = existing() {
+        if !cont.is_null() {
+            list(st, cont);
+        }
+    }
+    stock!(S::FOCUS | 1, fn(Obj) -> ())(cont);
+}
+
+fn list(st: &mut State, cont: Obj) {
+    ensure_service(st);
+    st.list_build = st.list_build.wrapping_add(1);
+    // the ages of the cards in order: a run of group-type notifications (0x29) makes one card, left as it is
+    let mut ages = [(0u8, false); EXT];
+    let mut n = 0;
+    let mut grouped = false;
+    for age in 1..=S::STORE_SLOTS as u8 {
+        let Some(slot) = slot_of_age(age) else { break };
+        let group = unsafe { *((slot + 1) as *const u8) } == S::TYPE_GROUP;
+        if group && grouped {
+            continue;
+        }
+        grouped |= group;
+        ages[n] = (age, group);
+        n += 1;
+    }
+    // cards are the children with the view's data block as user data (the header and the Clear All button have none)
+    let count = child_count(cont);
+    let mut view: Obj = core::ptr::null_mut();
+    let mut k = 0;
+    for c in 0..count {
+        let card = child(cont, c);
+        if card.is_null() || user_data(card) == 0 {
+            continue;
+        }
+        view = user_data(card) as Obj;
+        if k >= n {
+            break;
+        }
+        let (age, group) = ages[k];
+        if !group {
+            card_layout(st, view, card, age);
+        }
+        k += 1;
+    }
+    if view.is_null() {
+        return;
+    }
+    st.list_view = view as u32;
+    // the cards grow by their new lines: a column, with a spacer that keeps the first card where the stock put it
+    let header_h = unsafe { *(view.add(S::L_HEADER_H) as *const i32) };
+    let gap = S::LIST_FIRST_Y - ROW_GAP - header_h - 2 * ROW_GAP;
+    if gap > 0 && gap < S::LIST_FIRST_Y {
+        let spacer = stock!(M.lv_label_create, fn(Obj) -> Obj)(cont);
+        stock!(M.lv_label_set_text, fn(Obj, *const u8) -> ())(spacer, b"\0".as_ptr());
+        stock!(M.lv_obj_set_size, fn(Obj, i32, i32) -> ())(spacer, 1, gap);
+        move_child(cont, child_count(cont) - 1, 1);
+    }
+    flex(cont, FLEX_CENTER);
+    prop(cont, P_PAD_TOP, ROW_GAP as u32);
+    prop(cont, P_PAD_ROW, ROW_GAP as u32);
+    prop(cont, P_PAD_BOTTOM, 40);
+}
+
+fn card_layout(st: &mut State, view: Obj, card: Obj, age: u8) {
+    let (Some(i), Some(slot)) = (ext_of_age(st, age), slot_of_age(age)) else { return };
+    let row = child(card, 0);
+    if row.is_null() || child_count(card) < 2 || child_count(row) < 2 {
+        return;
+    }
+    let (icon, row_label) = (child(row, 0), child(row, 1));
+    // the app's icon at the stock icon's size
+    let header = unsafe { *(view.add(S::L_CARD_ICON + 12 * (age as usize - 1)) as *const u32) };
+    if let Some(dsc) = list_icon(st, st.ext[i].app, header) {
+        stock!(M.simple_img_set_src, fn(Obj, *const u32) -> ())(icon, dsc);
+    }
+    // the row names the app, the title moves under it; without a name the row keeps the title
+    card_line(st, i);
+    let mut at = 1;
+    if st.ext[i].line.len != 0 {
+        stock!(S::VLABEL_SET_STATIC, fn(Obj, *const u8) -> ())(row_label, st.ext[i].line.ptr());
+        prop(row_label, P_TEXT_COLOR, GREY);
+        styled_label(card, view, S::L_STYLE_TITLE, (slot + S::STORE_TITLE) as *const u8, WHITE);
+        move_child(card, child_count(card) - 1, at);
+        at += 1;
+    }
+    if st.ext[i].sub.len != 0 {
+        styled_label(card, view, S::L_STYLE_TITLE, st.ext[i].sub.ptr(), WHITE);
+        move_child(card, child_count(card) - 1, at);
+    }
+    flex(card, FLEX_START);
+    prop(card, P_PAD_TOP, 20);
+    prop(card, P_PAD_BOTTOM, 20);
+    prop(card, P_PAD_LEFT, 24);
+    prop(card, P_PAD_RIGHT, 24);
+    prop(card, P_PAD_ROW, 4);
+}
+
+/// The list view's close (descriptor word LIST_CLOSE_WORD): the stock close, then the list's icons go.
+pub extern "C" fn wp3_notice_list_close(view: *mut u8) {
+    stock!(S::LIST_CLOSE, fn(*mut u8) -> ())(view);
+    let Some(st) = existing() else { return };
+    st.list_view = 0;
+    for e in st.list_icons.iter_mut() {
+        if e.px != 0 {
+            crate::free(e.px as *mut u8);
+        }
+        e.px = 0;
+    }
+}
+
+/// Replaces `bl FOCUS(page)` at the end of a card's detail page.
+pub extern "C" fn wp3_notice_detail(page: Obj) {
+    if let Some(st) = existing() {
+        if !page.is_null() {
+            detail(st, page);
+        }
+    }
+    stock!(S::FOCUS | 1, fn(Obj) -> ())(page);
+}
+
+fn detail(st: &mut State, page: Obj) {
+    ensure_service(st);
+    let view = user_data(page) as Obj;
+    let count = child_count(page);
+    if view.is_null() || count < 4 {
+        return;
+    }
+    // children: icon, title, the box (message, date), [the stock reply button], the delete pill (user data: index)
+    let delete_pill = child(page, count - 1);
+    let index = user_data(delete_pill);
+    if index >= S::STORE_SLOTS {
+        return;
+    }
+    let Some(i) = ext_of_age(st, index as u8 + 1) else { return };
+    let (icon, boxed) = (child(page, 0), child(page, 2));
+    if boxed.is_null() || child_count(boxed) < 1 {
+        return;
+    }
+    let message = child(boxed, 0);
+    // pack icon at the stock size
+    let header = unsafe { *(view.add(S::L_DETAIL_ICON) as *const u32) };
+    if let Some((w, h)) = sized(header) {
+        if st.detail_px != 0 {
+            crate::free(st.detail_px as *mut u8);
+        }
+        st.detail_px = crate::alloc((w * h * 2) as u32) as u32;
+        if st.detail_px != 0 && read_icon(st.ext[i].app, w, h, st.detail_px as *mut u8) {
+            st.detail_dsc = [4 | (w as u32) << 10 | (h as u32) << 21, (w * h * 2) as u32, st.detail_px];
+            stock!(M.simple_img_set_src, fn(Obj, *const u32) -> ())(icon, st.detail_dsc.as_ptr());
+        }
+    }
+    // the subtitle above the message
+    if st.ext[i].sub.len != 0 {
+        styled_label(boxed, view, S::L_STYLE_TITLE, st.ext[i].sub.ptr(), WHITE);
+        move_child(boxed, child_count(boxed) - 1, 0);
+    }
+    flex(boxed, FLEX_START);
+    prop(boxed, P_PAD_ROW, 12);
+    // the iPhone's action as a pill before the delete pill
+    if st.ext[i].flags & notice::FLAG_POSITIVE != 0 && st.ext[i].positive.len != 0 {
+        let pill = stock!(M.lv_obj_create, fn(Obj) -> Obj)(page);
+        stock!(M.lv_obj_set_size, fn(Obj, i32, i32) -> ())(pill, 0x100, 0x56);
+        prop(pill, P_RADIUS, 0x8C);
+        prop(pill, P_BG_COLOR, STOCK_PILL);
+        prop(pill, P_BG_OPA, 255);
+        stock!(M.lv_obj_add_flag, fn(Obj, u32) -> ())(pill, FLAG_CLICKABLE);
+        unsafe { *(pill.add(0x10) as *mut u32) = index };
+        let l = stock!(M.lv_label_create, fn(Obj) -> Obj)(pill);
+        stock!(S::ADD_STYLE, fn(Obj, *mut u8, u32) -> ())(l, unsafe { view.add(S::L_STYLE_PILL) }, 0);
+        prop(l, P_TEXT_COLOR, WHITE);
+        stock!(M.lv_label_set_text, fn(Obj, *const u8) -> ())(l, st.ext[i].positive.ptr());
+        stock!(M.lv_obj_align, fn(Obj, u32, i32, i32) -> ())(l, CENTER, 0, 0);
+        stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(
+            pill, detail_action, EVENT_CLICKED, view);
+        move_child(page, child_count(page) - 1, count - 1);
+    }
+    flex(page, FLEX_CENTER);
+    prop(page, P_PAD_TOP, 20);
+    prop(page, P_PAD_ROW, 16);
+    prop(page, P_PAD_BOTTOM, 90);
+    // the whole message: ask iOS again (the store kept 180 bytes); `service` puts it in when it lands
+    st.detail_msg = message as u32;
+    st.detail_ready = 0;
+    st.refetch = st.ext[i].uid;
+    stock!(S::POST_EVENT, fn(u32, u32) -> ())(S::EV_FETCH, st.ext[i].uid);
+    st.detail_up = 1;
+    on_delete(page, detail_deleted);
+}
+
+// the action pill: PerformNotificationAction (positive), then the stock delete pill's path takes the card away; the
+// binding goes first, so that path sends no negative action as well
+extern "C" fn detail_action(e: *mut u8) {
+    if let Some(st) = existing() {
+        let target = stock!(S::EVENT_CURRENT_TARGET, fn(*mut u8) -> Obj)(e);
+        let index = user_data(target);
+        if index < S::STORE_SLOTS {
+            if let Some(i) = ext_of_age(st, index as u8 + 1) {
+                let uid = st.ext[i].uid;
+                st.ext[i].fp = 0;
+                queue_action(st, uid, true);
+            }
+        }
+    }
+    stock!(DETAIL_DELETE_CB, fn(*mut u8) -> ())(e);
+}
+
+extern "C" fn detail_deleted(_e: *mut u8) {
+    let Some(st) = existing() else { return };
+    if st.detail_px != 0 {
+        crate::free(st.detail_px as *mut u8);
+        st.detail_px = 0;
+    }
+    st.detail_msg = 0;
+    st.refetch = 0;
+    st.detail_up = 0;
 }

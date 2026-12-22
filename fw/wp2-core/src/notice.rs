@@ -77,7 +77,11 @@ pub struct Entry<'a> {
 
 /// The entry for an app id in a checked index (binary search by hash).
 pub fn lookup<'a>(index: &'a [u8], count: usize, id: &[u8]) -> Option<Entry<'a>> {
-    let want = fnv1a32(id);
+    lookup_hash(index, count, fnv1a32(id))
+}
+
+/// `lookup` by the id's hash, for callers that keep only the hash (the list cards).
+pub fn lookup_hash(index: &[u8], count: usize, want: u32) -> Option<Entry<'_>> {
     let (mut lo, mut hi) = (0usize, count);
     while lo < hi {
         let mid = (lo + hi) / 2;
@@ -358,8 +362,81 @@ pub mod wp3 {
     pub const FONT_CLOSE: u32 = 0x1019_97F5;
     /// vlabel text that keeps the pointer (the prototype's call; the copying one is `vlabel_set_text`)
     pub const VLABEL_SET_STATIC: u32 = 0x1004_2AE5;
+    /// the store slot: +1 type (0x29 groups), +4 time, +0x44 the message (180 B); one slot's fingerprint covers +1..+0x44
+    pub const STORE_MESSAGE: u32 = 0x44;
+    pub const TYPE_GROUP: u8 = 0x29;
+    /// post an ANCS state machine event `(code, arg)` (queue message 0x24); code 7 with a uid fetches its attributes
+    /// (through `REQUEST`, queued while the Control Point is busy); safe from any thread
+    pub const POST_EVENT: u32 = 0x1003_AD85;
+    pub const EV_FETCH: u32 = 7;
+    /// message list view 0x16 (descriptor 0x10218354): card builder 0x1005F43C, which ends with `bl FOCUS(container)`
+    /// at `LIST_DONE_CALL`; the card's detail page (tap, 0x1005FF60) ends with `bl FOCUS(page)` at `DETAIL_DONE_CALL`.
+    /// FOCUS (lv group focus for the crown) runs after our hooks change the screens.
+    pub const FOCUS: u32 = 0x1013_8C20;
+    pub const LIST_DONE_CALL: u32 = 0x1005_F72C;
+    pub const DETAIL_DONE_CALL: u32 = 0x1006_03B4;
+    /// delete the stored notification of age `index % 10 + 1` (property 0x4C), called by the detail page's delete
+    /// pill and the list's two delete paths; Clear All deletes age 1 ten times
+    pub const DELETE: u32 = 0x101C_977C;
+    pub const DELETE_CALLS: [u32; 3] = [0x1005_F338, 0x1005_FDDA, 0x1005_FE64];
+    pub const CLEAR_ALL: u32 = 0x101C_979E;
+    pub const CLEAR_ALL_CALL: u32 = 0x1005_F3AA;
+    /// the list view's data block (a card's user data): the stock card icon descriptors (12 B per age, from +0x6C), the
+    /// detail page's at +0xE4, the header object's height at +0x224, and the styles: time +0x244, title +0x24C,
+    /// message +0x254, pill label +0x25C
+    pub const L_CARD_ICON: usize = 0x6C;
+    pub const L_DETAIL_ICON: usize = 0xE4;
+    pub const L_HEADER_H: usize = 0x224;
+    pub const L_STYLE_TITLE: usize = 0x24C;
+    pub const L_STYLE_PILL: usize = 0x25C;
+    /// the list view's close (descriptor 0x10218354 + 0x20) `(view)`; the view's data block is at view + 0x14. It
+    /// frees the cards' resources and the view; `LIST_BUILD(data)` builds the cards again (the delete pill's way)
+    pub const LIST_CLOSE: u32 = 0x1005_EF8D;
+    pub const LIST_CLOSE_WORD: u32 = 0x1021_8374;
+    pub const LIST_BUILD: u32 = 0x1005_F43D;
+    pub const VIEW_DATA: usize = 0x14;
+    /// the list's first card sits this far down (stock 0x78)
+    pub const LIST_FIRST_Y: i32 = 0x78;
+    /// lv_obj_add_style `(obj, style, selector)` (the card builder's own call; the model lacks it)
+    pub const ADD_STYLE: u32 = 0x1013_AA71;
+    /// lv_event_get_current_target, as the stock delete pill's callback reads its index (obj + 0x10)
+    pub const EVENT_CURRENT_TARGET: u32 = 0x101E_37C3;
     pub const FONT_SMALL: &[u8] = b"/NAND:A/font28R.font\0";
     pub const FONT_TITLE: &[u8] = b"/NAND:A/font36M.font\0";
+}
+
+/// The largest stock icon a pack icon is scaled to.
+pub const SCALE_MAX: usize = 96;
+
+/// A 48x48 pack icon scaled to the `w` x `h` of the stock icon it replaces (list cards, the detail page): each output
+/// pixel is the mean of the source pixels it covers, or the one under it when scaling up. `w`, `h` 1..=SCALE_MAX;
+/// `out` holds `w * h` RGB565 pixels.
+pub fn scale_icon(src: &[u8], w: usize, h: usize, out: &mut [u8]) {
+    let side = SIDE as usize;
+    for oy in 0..h {
+        let (y0, y1) = (oy * side / h, ((oy + 1) * side / h).max(oy * side / h + 1));
+        for ox in 0..w {
+            let (x0, x1) = (ox * side / w, ((ox + 1) * side / w).max(ox * side / w + 1));
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let at = (y * side + x) * 2;
+                    let p = u16::from_le_bytes([src[at], src[at + 1]]) as u32;
+                    r += p >> 11;
+                    g += (p >> 5) & 0x3F;
+                    b += p & 0x1F;
+                    n += 1;
+                }
+            }
+            let p = ((r / n) << 11 | (g / n) << 5 | (b / n)) as u16;
+            out[(oy * w + ox) * 2..(oy * w + ox) * 2 + 2].copy_from_slice(&p.to_le_bytes());
+        }
+    }
+}
+
+/// An LVGL 8 image header's width and height (cf:5, always_zero:3, reserved:2, w:11, h:11).
+pub fn img_size(header: u32) -> (usize, usize) {
+    (((header >> 10) & 0x7FF) as usize, ((header >> 21) & 0x7FF) as usize)
 }
 
 #[cfg(test)]
@@ -388,6 +465,29 @@ mod tests {
             out.extend(core::iter::repeat_n(i as u8, ICON as usize));
         }
         out
+    }
+
+    #[test]
+    fn scale_icon_averages_blocks() {
+        let mut src = [0u8; ICON as usize];
+        for y in 0..48 {
+            for x in 0..48 {
+                let p: u16 = if x < 24 { 0xF800 } else { 0x001F };
+                src[(y * 48 + x) * 2..(y * 48 + x) * 2 + 2].copy_from_slice(&p.to_le_bytes());
+            }
+        }
+        let mut out = [0u8; 2 * 2 * 2];
+        scale_icon(&src, 2, 2, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0xF800);
+        assert_eq!(u16::from_le_bytes([out[2], out[3]]), 0x001F);
+        let mut same = [0u8; ICON as usize];
+        scale_icon(&src, 48, 48, &mut same);
+        assert_eq!(same, src);
+        let mut big = std::vec![0u8; 96 * 96 * 2];
+        scale_icon(&src, 96, 96, &mut big);
+        assert_eq!(u16::from_le_bytes([big[0], big[1]]), 0xF800);
+        assert_eq!(u16::from_le_bytes([big[95 * 2], big[95 * 2 + 1]]), 0x001F);
+        assert_eq!(img_size(4 | 30 << 10 | 28 << 21), (30, 28));
     }
 
     #[test]
