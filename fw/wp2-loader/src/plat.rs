@@ -303,6 +303,12 @@ mod wp3 {
         port::stub_ram(M)
     }
 
+    /// The Watch 3 Pro FMC stub's own state past StubRam (layout::Wp3Ram); read it only on a stub that has the field.
+    #[cfg(feature = "wp3")]
+    pub fn wp3_ram() -> &'static mut wp2_core::layout::Wp3Ram {
+        wp2_core::layout::wp3_ram(M.stub_ram)
+    }
+
     pub fn session_word() -> u32 {
         unsafe { (M.session_key as *const u32).read_unaligned() }
     }

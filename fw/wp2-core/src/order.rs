@@ -5,18 +5,20 @@
 // list. It lives in the loader image behind ORDER_MAGIC: the phone patches it into the loader package and installs
 // that. The loader reads its own copy; the stub finds it in the loader package on NAND (`Scan`). The table has a
 // field per app slot of the loader's model (`Model::app_slots`): 16 in every loader before stub 26 (29 on the Watch
-// Pro 2), 24 after. A table longer than ORDER_SHORT is followed by ORDER_END, so
-// a host (and the stub) can tell it from 16 fields followed by code.
+// Pro 2), 24 after, layout::SLOTS_MAX in a Watch 3 Pro loader from stub 71. A table longer than ORDER_SHORT is followed by ORDER_END,
+// so a host (and the stub) can tell it from 16 fields followed by code, and a longer reader a 24-field table.
 
 pub const ORDER_MAGIC: &[u8; 8] = b"WP2ORDER";
 pub const ORDER_END: &[u8; 8] = b"ORDEREND";
-/// fields of the table every loader before stub 26 has, and the Watch Pro 2's still
+/// fields of the table every loader before stub 26 has
 pub const ORDER_SHORT: usize = 16;
+/// fields of the Watch Pro 2's table from stub 29 and the Watch 3 Pro's of stubs 26..70, ORDER_END after them
+pub const ORDER_MID: usize = 24;
 pub type Order<const N: usize> = [[u8; 24]; N];
 
-/// The name's place in `order`; names not in it come after all of those (N).
-pub fn place<const N: usize>(name: &[u8; 24], order: &Order<N>) -> usize {
-    order.iter().take_while(|n| n[0] != 0).position(|n| n == name).unwrap_or(N)
+/// The name's place in `order`; names not in it come after all of those (`order.len()`).
+pub fn place(name: &[u8; 24], order: &[[u8; 24]]) -> usize {
+    order.iter().take_while(|n| n[0] != 0).position(|n| n == name).unwrap_or(order.len())
 }
 
 /// A store app's package name is its folder name: "word-guess" shows as "Word Guess". A name of anything but
@@ -85,14 +87,27 @@ impl<const N: usize> Scan<N> {
         self.got == Self::LEN
     }
 
-    /// The table found, or no order (slot order) when the package ended before it. Without ORDER_END the loader is
-    /// an older one with ORDER_SHORT fields: only those count.
+    /// The fields of the table found that count; none (slot order) when the package ended before it. Without
+    /// ORDER_END after N fields the loader is an older one: ORDER_MID fields when the marker follows those, else
+    /// ORDER_SHORT.
+    pub fn fields(&self) -> &[[u8; 24]] {
+        if !self.done() {
+            return &[];
+        }
+        let mid_end = N > ORDER_MID && &self.table[ORDER_MID][..ORDER_END.len()] == ORDER_END;
+        let n = match () {
+            _ if Self::END_LEN == 0 || &self.end == ORDER_END => N,
+            _ if mid_end => ORDER_MID,
+            _ => ORDER_SHORT,
+        };
+        &self.table[..n]
+    }
+
+    /// `fields` as a whole table, the rest empty.
     pub fn order(&self) -> Order<N> {
         let mut order = [[0u8; 24]; N];
-        if self.done() {
-            let n = if Self::END_LEN == 0 || &self.end == ORDER_END { N } else { ORDER_SHORT };
-            order[..n].copy_from_slice(&self.table[..n]);
-        }
+        let f = self.fields();
+        order[..f.len()].copy_from_slice(f);
         order
     }
 }
@@ -186,5 +201,35 @@ mod tests {
         let mut s = Scan::<16>::new();
         assert!(s.feed(&long));
         assert_eq!(s.order().to_vec(), names[..16].to_vec());
+    }
+
+    // stub 71: a 128-field reader takes a 24-field table (ORDER_END after field 24) whole and an older 16 as 16; a
+    // 24-field reader takes the 128-field table's first 16 (no marker after 24)
+    #[test]
+    fn long_table_reads_24_and_its_own() {
+        const N: usize = crate::layout::SLOTS_MAX as usize;
+        let names: Vec<[u8; 24]> = (0..N as u8).map(|i| field(&[b'a' + i / 26, b'a' + i % 26])).collect();
+        let table = |n: usize, end: bool| {
+            let mut t = b"..WP2ORDER".to_vec();
+            names[..n].iter().for_each(|f| t.extend_from_slice(f));
+            if end {
+                t.extend_from_slice(ORDER_END);
+            }
+            t.extend_from_slice(&[0x5A; 24 * N]); // the code after it
+            t
+        };
+        let read = |t: &[u8]| {
+            let mut s = Scan::<N>::new();
+            assert!(t.chunks(9).any(|c| s.feed(c)));
+            s.fields().to_vec()
+        };
+        assert_eq!(read(&table(N, true)), names);
+        assert_eq!(read(&table(24, true)), names[..24].to_vec());
+        assert_eq!(read(&table(16, false)), names[..16].to_vec());
+        let mut s = Scan::<24>::new();
+        assert!(s.feed(&table(N, true)));
+        assert_eq!(s.fields().to_vec(), names[..16].to_vec());
+        assert_eq!(place(&names[N - 1], &read(&table(N, true))), N - 1);
+        assert_eq!(place(&names[N - 1], &read(&table(24, true))), 24, "not in it: after all of them");
     }
 }

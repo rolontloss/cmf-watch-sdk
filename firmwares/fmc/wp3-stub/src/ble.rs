@@ -17,8 +17,9 @@ use wp2_core::aes;
 use wp2_core::chan::MSG_MAX;
 use wp2_core::layout::{
     blob_path, data_path, slot_path, widget_path, StubRam, APP_PAUSED, APP_SIZE, APP_V11, DIR, LOADER_ABI_MINOR,
-    LOADER_SIZE, LOADER_SLOT, STUB_VERSION,
+    ICON_SLOT, LOADER_SIZE, LOADER_SLOT, STUB_VERSION,
 };
+use wp2_core::notice;
 use wp2_core::model::WP3 as M;
 use wp2_core::pkg::{check_slot, crc32, file_size, parse_header, HEADER_SIZE, KIND_APP};
 use wp2_core::port::loader_model_ok;
@@ -31,11 +32,17 @@ pub const MODEL_ID: u8 = M.model_id as u8;
 const EEXIST: i32 = -17;
 const HEADER_LEN: usize = 11;
 // longest reply: status + 64-byte header
-const MAX_REPLY: usize = 1 + HEADER_SIZE;
+// INFO with the declarations (stub 69) is the longest: status, header, record
+const MAX_REPLY: usize = 1 + HEADER_SIZE + wp2_core::pkg::FEATURES;
 const APP_SECRET: &[u8] = b"APP_SECRET\0";
 
 pub fn ram() -> &'static mut StubRam {
     unsafe { &mut *(M.stub_ram as *mut StubRam) }
+}
+
+/// FMC's own state past StubRam (layout::Wp3Ram)
+pub fn wp3_ram() -> &'static mut wp2_core::layout::Wp3Ram {
+    wp2_core::layout::wp3_ram(M.stub_ram)
 }
 
 // Replaces `bl read_payload` in the stock default branch (`ble_call`); the frame pointer is in r4 there (r5 on WP2).
@@ -244,6 +251,7 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
     match parse(c2, payload, crate::SLOTS) {
         Err(s) => status(out, s),
         Ok(Request::Info(slot)) => info(slot, out),
+        Ok(Request::Features(slot)) => features(slot, out),
         // status, the stub's release (u32 LE), the highest package abi_minor it accepts, then the model byte
         Ok(Request::StubVersion) => {
             out[0] = Status::Ok as u8;
@@ -253,6 +261,13 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             7
         }
         Ok(Request::Begin { slot, size, crc }) => status(out, begin(ram, slot, size, crc)),
+        // stub 67: no pack is no icon pack, so removing a missing one is fine (notice.rs)
+        Ok(Request::Delete(ICON_SLOT)) => {
+            fs::unlink(&slot_path(ICON_SLOT, false));
+            status(out, Status::Ok)
+        }
+        Ok(Request::Seen(index)) => crate::notice::seen(index, out),
+        Ok(Request::Pages(set)) => pages(ram, set, out),
         Ok(Request::Data { offset, bytes }) => {
             let s = data(ram, offset, bytes);
             out[1..5].copy_from_slice(&ram.xfer_written.to_le_bytes());
@@ -268,6 +283,7 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
                 Status::Io
             } else {
                 cards::edit(&M, |f, c| cards::forget(f, c, slot));
+                wp2_core::pagelist::edit(&M, ram, |l| l.remove(slot));
                 drop_data(slot);
                 Status::Ok
             };
@@ -304,7 +320,17 @@ fn push(ram: &mut StubRam, slot: u8, kind: u8, data: &[u8], out: &mut [u8; MAX_R
     }
     let tick: extern "C" fn() -> u64 = unsafe { transmute(M.sys_clock_tick_get as usize) };
     let now = tick() as u32;
-    let at = &mut ram.push_at(slot)[usize::from(kind)];
+    if ram.push_at(slot).is_none() {
+        // slots 24..: their clocks live in a RES block, taken at the first PUSH of one and kept for the boot
+        let block = crate::alloc(wp2_core::layout::PUSH_TOP_BYTES);
+        if block.is_null() {
+            return status(out, Status::Busy);
+        }
+        unsafe { core::ptr::write_bytes(block, 0, wp2_core::layout::PUSH_TOP_BYTES as usize) };
+        ram.set_push_top(block as u32);
+    }
+    let Some(clocks) = ram.push_at(slot) else { return status(out, Status::BadRequest) };
+    let at = &mut clocks[usize::from(kind)];
     let wait = push_wait(*at, now);
     if wait > 0 {
         out[0] = Status::Later as u8;
@@ -352,9 +378,60 @@ fn info(slot: u8, out: &mut [u8; MAX_REPLY]) -> usize {
     if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
         return 1;
     }
-    let ok = fs::read_exact(&mut file, &mut out[1..]);
+    let ok = fs::read_exact(&mut file, &mut out[1..1 + HEADER_SIZE]);
     fs::close(&mut file);
-    if ok { MAX_REPLY } else { 1 }
+    if ok { 1 + HEADER_SIZE } else { 1 }
+}
+
+// stub 69: INFO, then the declarations record (pkg::FEATURES), read where the loader's menu reads it: after the icon,
+// else at the image's start. Zeros without one; an empty slot answers the status alone, as INFO does
+fn features(slot: u8, out: &mut [u8; MAX_REPLY]) -> usize {
+    use wp2_core::pkg::{features_at, FEATURES, ICON_DESC};
+    if info(slot, out) == 1 {
+        return 1;
+    }
+    let size = u32::from_le_bytes(out[1 + 36..1 + 40].try_into().unwrap());
+    let rec = &mut out[1 + HEADER_SIZE..];
+    rec.fill(0);
+    let mut file: File = [0; M.fs_file as usize];
+    if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
+        return MAX_REPLY;
+    }
+    let mut desc = [0u8; ICON_DESC];
+    if fs::seek(&mut file, HEADER_SIZE as u32) >= 0 && fs::read_exact(&mut file, &mut desc) {
+        let at = features_at(&desc, size);
+        if at == 0 {
+            rec.copy_from_slice(&desc[..FEATURES]);
+        } else if fs::seek(&mut file, (HEADER_SIZE + at) as u32) < 0 || !fs::read_exact(&mut file, rec) {
+            rec.fill(0);
+        }
+    }
+    fs::close(&mut file);
+    if &rec[..4] != b"WP2F" {
+        rec.fill(0);
+    }
+    MAX_REPLY
+}
+
+// stub 70: the app pages (wp2-core pagelist.rs); a set replaces them, and both answer the list as it is now
+fn pages(ram: &mut StubRam, set: Option<&[u8]>, out: &mut [u8; MAX_REPLY]) -> usize {
+    use wp2_core::pagelist::{self, List};
+    if let Some(slots) = set {
+        let want = List::from_slots(slots, crate::SLOTS);
+        pagelist::edit(&M, ram, |l| {
+            let changed = *l != want;
+            *l = want;
+            changed
+        });
+    }
+    // every page the pager shows, the ones an older stub left in the stock list too (the next set moves them over)
+    let list = *pagelist::get(&M, ram);
+    let c = cards::stored(&M);
+    let (n, order) = pagelist::order(&cards::WP3, &list, &c[..cards::WP3.bytes]);
+    out[0] = Status::Ok as u8;
+    out[1] = n as u8;
+    out[2..2 + n].copy_from_slice(&order[..n]);
+    2 + n
 }
 
 fn abort(ram: &mut StubRam) {
@@ -367,11 +444,16 @@ fn abort(ram: &mut StubRam) {
 
 fn begin(ram: &mut StubRam, slot: u8, size: u32, crc: u32) -> Status {
     // the loader while its view is open, or the running app's package, unless only a page behind the face holds them
-    if busy(ram, slot) && !behind_face(ram) {
+    if slot != ICON_SLOT && busy(ram, slot) && !behind_face(ram) {
         return Status::Busy;
     }
     let limit = if slot == LOADER_SLOT { LOADER_SIZE } else { APP_SIZE };
-    if (size as usize) < HEADER_SIZE || size > HEADER_SIZE as u32 + 2 * limit {
+    let (low, high) = if slot == ICON_SLOT {
+        (notice::HEAD as u32, notice::MAX_PACK)
+    } else {
+        (HEADER_SIZE as u32, HEADER_SIZE as u32 + 2 * limit)
+    };
+    if size < low || size > high {
         return Status::BadRequest;
     }
     abort(ram);
@@ -414,7 +496,13 @@ fn end(ram: &mut StubRam) -> Status {
     fs::close(&mut ram.file);
     let slot = ram.xfer_slot;
     let tmp = slot_path(slot, true);
-    let s = match verify(ram, &tmp) {
+    let checked = if slot == ICON_SLOT { verify_icons(ram, &tmp) } else { verify(ram, &tmp) };
+    let s = match checked {
+        Status::Ok if slot == ICON_SLOT => {
+            // the popup opens the pack for each notification and closes it, so it can be replaced at once
+            fs::unlink(&slot_path(slot, false));
+            if fs::rename(&tmp, &slot_path(slot, false)) < 0 { Status::Io } else { Status::Ok }
+        }
         Status::Ok => {
             if name(&slot_path(slot, false)) != name(&tmp) {
                 drop_data(slot);
@@ -426,15 +514,67 @@ fn end(ram: &mut StubRam) -> Status {
     };
     if s != Status::Ok {
         fs::unlink(&tmp);
-    } else if busy(ram, slot) {
+    } else if slot != ICON_SLOT && busy(ram, slot) {
         ram.reload = 1;
     }
     ram.xfer_state = 0;
     s
 }
 
+// Stub 67: the icon pack the popup will trust (notice.rs): the CRC of the whole file, then its header and index.
+fn verify_icons(ram: &mut StubRam, tmp: &[u8]) -> Status {
+    if fs::open(&mut ram.file, tmp, fs::READ) < 0 {
+        return Status::Io;
+    }
+    let s = scan_icons(ram);
+    fs::close(&mut ram.file);
+    s
+}
+
+fn scan_icons(ram: &mut StubRam) -> Status {
+    let size = ram.xfer_size;
+    let mut head = [0u8; notice::HEAD];
+    if !fs::read_exact(&mut ram.file, &mut head) {
+        return Status::Io;
+    }
+    let count = notice::pack_count(&head, size);
+    let (mut all, mut off) = (crc32(0, &head), notice::HEAD as u32);
+    // the index is checked entry by entry as it streams by: hashes ascending, names short, icons inside the file
+    let first = notice::HEAD as u32 + count.unwrap_or(0) as u32 * notice::ENTRY as u32;
+    let (mut ok, mut prev, mut entry, mut fill) = (count.is_some(), None::<u32>, [0u8; notice::ENTRY], 0usize);
+    while off < size {
+        let n = ((size - off) as usize).min(0x200 - 0x200 % notice::ENTRY);
+        let chunk = &mut ram.scratch[..n];
+        if !fs::read_exact(&mut ram.file, chunk) {
+            return Status::Io;
+        }
+        all = crc32(all, chunk);
+        let mut at = 0;
+        while ok && off + (at as u32) < first && at < n {
+            let take = (notice::ENTRY - fill).min(n - at);
+            entry[fill..fill + take].copy_from_slice(&chunk[at..at + take]);
+            fill += take;
+            at += take;
+            if fill == notice::ENTRY {
+                fill = 0;
+                ok = notice::index_ok(&entry, 1, size) && first <= u32::from_le_bytes(entry[4..8].try_into().unwrap())
+                    && prev.is_none_or(|p| u32::from_le_bytes(entry[0..4].try_into().unwrap()) > p);
+                prev = Some(u32::from_le_bytes(entry[0..4].try_into().unwrap()));
+            }
+        }
+        off += n as u32;
+    }
+    if all != ram.xfer_crc {
+        Status::Crc
+    } else if !ok {
+        Status::Invalid
+    } else {
+        Status::Ok
+    }
+}
+
 // the package name field, zeros if the file is missing
-fn name(path: &[u8]) -> [u8; 24] {
+pub(crate) fn name(path: &[u8]) -> [u8; 24] {
     let mut file: File = [0; M.fs_file as usize];
     let mut raw = [0u8; 0x20];
     if fs::open(&mut file, path, fs::READ) >= 0 {

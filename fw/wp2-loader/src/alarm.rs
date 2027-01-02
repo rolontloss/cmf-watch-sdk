@@ -6,7 +6,7 @@ use crate::plat::stock::*;
 use crate::plat::stub_ram;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use wp2_core::events::{Event, ALARM};
-use wp2_core::layout::SLOTS_MAX;
+use wp2_core::layout::SLOTS_24;
 use wp2_core::lvcmd::{self, NOTE_MAX, NOTE_TITLE};
 
 const E_NOTSUP: i32 = -95;
@@ -19,7 +19,7 @@ static NOTIFIED_AT: AtomicU32 = AtomicU32::new(0);
 static OVER: AtomicU32 = AtomicU32::new(0);
 static RINGING: AtomicBool = AtomicBool::new(false);
 /// how often each slot's alarm buzzed over another app; set() starts anew
-static RANG: [AtomicU8; SLOTS_MAX as usize] = [const { AtomicU8::new(0) }; SLOTS_MAX as usize];
+static RANG: [AtomicU8; SLOTS_24 as usize] = [const { AtomicU8::new(0) }; SLOTS_24 as usize];
 const ROUNDS: u8 = 3;
 const AGAIN_MS: u32 = 300_000;
 const RING_MS: u16 = 60_000;

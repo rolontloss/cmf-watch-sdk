@@ -140,6 +140,17 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at most 16"):
             package.set_order(old_loader, names)
         self.assertEqual(package.parse(package.set_order(old_loader, names[:16])).image[16 + 24 * 16:], b"\x7f" * 400)
+        # a Watch 3 Pro loader from stub 71: 128 fields, then ORDER_END
+        image128 = b"\x01" * 8 + package.ORDER_MAGIC + bytes(24 * 128) + package.ORDER_END + b"\x02" * 8
+        loader128 = package.pack(image128, name="loader", version=16, kind=package.KIND_LOADER, model="wp3")
+        names128 = [f"app{n}" for n in range(128)]
+        out = package.parse(package.set_order(loader128, names128)).image
+        self.assertEqual(out[16:16 + 24 * 128], b"".join(n.encode().ljust(24, b"\0") for n in names128))
+        self.assertEqual(out[16 + 24 * 128:], package.ORDER_END + b"\x02" * 8)
+        self.assertEqual(package.parse(package.set_order(loader128, names[:3])).image[16 + 24 * 128:16 + 24 * 128 + 8],
+                         package.ORDER_END)
+        with self.assertRaisesRegex(ValueError, "at most 128"):
+            package.set_order(loader128, names128 + ["x"])
 
     def test_features(self):
         from wp2apps import icon

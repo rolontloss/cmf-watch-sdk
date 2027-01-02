@@ -15,7 +15,7 @@ import zlib
 
 from bleak.exc import BleakError
 
-from . import blegatt, build, channel, firmware, h4, icon, install, link, package, paths, rri
+from . import blegatt, build, channel, firmware, h4, icon, icons, install, link, package, paths, rri
 
 
 def write_packages(outputs):
@@ -187,7 +187,8 @@ def cmd_nor(args):
         out.write(data)
 
 
-SLOT_RANGE = "slot must be 0..23 (8..15 from stub 8; 16..23 from stub 26 on a Watch 3 Pro, 29 on a Watch Pro 2)"
+SLOT_RANGE = ("slot must be 0..127 (8..15 from stub 8; 16..23 from stub 26 on a Watch 3 Pro, 29 on a Watch Pro 2; "
+              "24..127 from stub 71 on a Watch 3 Pro)")
 
 
 def slot_arg(text):
@@ -326,6 +327,23 @@ def cmd_remove(args):
 
 def cmd_volume(args):
     print(json.dumps({"state": asyncio.run(with_watch(args, install.volume))}))
+def cmd_icons(args):
+    if args.action == "pack":
+        entries = icons.from_dir(args.folder)
+        data = icons.build(entries)
+        args.output.write_bytes(data)
+        print(json.dumps({"icons": len(entries), "bytes": len(data)}))
+        return
+
+    async def run(s):
+        if args.action == "install":
+            await icons.install(s, args.pack.read_bytes())
+            return {"installed": "icons"}
+        if args.action == "remove":
+            await icons.remove(s)
+            return {"removed": "icons"}
+        return {"seen": await icons.seen(s)}
+    print(json.dumps(asyncio.run(with_watch(args, run))))
 
 
 def cmd_ppg(args):
@@ -466,12 +484,17 @@ def cmd_cards(args):
                 wire = cards.WP2
         if args.action == "get":
             return await cards.get(s, wire)
-        if args.action != "set":
+        if args.action == "pages":
+            if wire is cards.WP3 and (await asyncio.wait_for(install.stub(s), 10)).version >= cards.PAGE_LIST_STUB:
+                return await cards.stub_pages(s, args.slots)
+            new = cards.with_pages(await cards.get(s, wire), args.slots, wire)
+        elif args.action != "set":
             new = cards.with_apps(await cards.get(s, wire), wire)
         await cards.put(s, new, wire)
         return await cards.get(s, wire)
 
-    print(json.dumps(cards.to_json(asyncio.run(with_watch(args, run)))))
+    out = asyncio.run(with_watch(args, run))
+    print(json.dumps({"pages": out} if isinstance(out, list) else cards.to_json(out)))
 
 
 def cmd_scan(args):
@@ -616,8 +639,13 @@ def parser():
     actions = cards_cmd.add_subparsers(dest="action", required=True)
     for name, help_ in (("get", "Print the card list"),
                         ("set", "Replace the list: view:ID (a stock view) or widgets:ID[/PARAM],... (up to 4)"),
-                        ("add-apps", "Append a card with the stub's Apps widget (0x40, 0x18 on a Watch 3 Pro) unless one has it")):
+                        ("add-apps", "Append a card with the stub's Apps widget (0x40, 0x18 on a Watch 3 Pro) unless one has it"),
+                        ("pages", "The apps' pages next to the face, nearest first, by slot (several from stub 69 on a "
+                                  "Watch 3 Pro, kept apart from the 8 cards from stub 70); none removes them all; the "
+                                  "other cards stay")):
         sub = actions.add_parser(name, help=help_)
+        if name == "pages":
+            sub.add_argument("slots", nargs="*", type=int, help="app slots, the page next to the face first")
         if name == "set":
             sub.add_argument("card", nargs="*", help="up to 8 cards, in page order")
             sub.add_argument("--wrap", action="store_true", help="the pages wrap around")
@@ -652,6 +680,22 @@ def parser():
     where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
     where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
     vol.set_defaults(handler=cmd_volume)
+    icons_cmd = commands.add_parser("icons", help="Notification icon pack (stub 67, Watch 3 Pro, docs/notifications.md)")
+    actions = icons_cmd.add_subparsers(dest="action", required=True)
+    sub = actions.add_parser("pack", help="Build a pack from <app id>.png files (names from names.txt)")
+    sub.add_argument("folder", type=Path)
+    sub.add_argument("--output", type=Path, required=True)
+    sub.set_defaults(handler=cmd_icons)
+    for name, help_ in (("install", "Install a pack over BLE; the next popup shows it"),
+                        ("remove", "Delete the pack: the stock icons again"),
+                        ("seen", "The app ids the watch has had notifications from (personal data)")):
+        sub = actions.add_parser(name, help=help_)
+        if name == "install":
+            sub.add_argument("pack", type=Path)
+        where = sub.add_mutually_exclusive_group(required=True)
+        where.add_argument("--hci-port", type=int, help="netsimd H4 TCP port (emulator)")
+        where.add_argument("--address", help="BLE address (CoreBluetooth UUID on macOS) of a real watch")
+        sub.set_defaults(handler=cmd_icons)
     scan = commands.add_parser("scan", help="List nearby CMF watches (read-only; address redacted by default)")
     scan.add_argument("--timeout", type=float, default=5.0)
     scan.add_argument("--show-address", action="store_true")

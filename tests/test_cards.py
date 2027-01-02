@@ -76,6 +76,59 @@ class CardsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cards.with_apps(Cards(False, (View(1),) * 8))
 
+    def test_pages_stand_next_to_the_face(self):
+        from wp2apps.cards import Mapped
+        stock = Cards(False, (Mapped(0x21), Widgets(((0x0C, 0),)), View(0x151 + 9)))
+        # Watch 3 Pro: the last card is next to the face, so the nearest page goes last
+        got = cards.with_pages(stock, [4, 1, 7], cards.WP3)
+        self.assertEqual(got.cards, (Mapped(0x21), Widgets(((0x0C, 0),)), View(0x158), View(0x152), View(0x155)))
+        self.assertEqual(cards.pages(got, cards.WP3), [4, 1, 7])
+        self.assertEqual(cards.with_pages(got, [], cards.WP3).cards, stock.cards[:2])
+        # Watch Pro 2: the first card is next to the face
+        got = cards.with_pages(Cards(False, (View(0xB2),)), [3, 0], cards.WP2)
+        self.assertEqual(got.cards, (View(0xFB), View(0xF8), View(0xB2)))
+        self.assertEqual(cards.pages(got, cards.WP2), [3, 0])
+        # stub 71: slots 24..127 have pages on the Watch 3 Pro (0x169..0x1D0), the Watch Pro 2 stays at 24
+        self.assertEqual(cards.with_pages(stock, [127], cards.WP3).cards[-1], View(0x1D0))
+        self.assertEqual(cards.pages(Cards(False, (View(0x1D0),)), cards.WP3), [127])
+        self.assertEqual(cards.pages(Cards(False, (View(0x1D1),)), cards.WP3), [])
+        for bad in ([1, 1], [128], [-1]):
+            with self.assertRaises(ValueError):
+                cards.with_pages(stock, bad, cards.WP3)
+        with self.assertRaises(ValueError):
+            cards.with_pages(stock, [24], cards.WP2)
+        with self.assertRaises(ValueError):
+            cards.with_pages(Cards(False, (View(1),) * 7), [0, 1], cards.WP3)
+
+    def test_stub_pages(self):
+        # stub 70: the pages through PAGES, apart from the 8 cards; six of them and every slot fit
+        s = FakeSession(bytes([0, 6, 1, 2, 3, 4, 5, 6]))
+        self.assertEqual(asyncio.run(cards.stub_pages(s, [1, 2, 3, 4, 5, 6])), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(s.calls, [(cards.PAGES, bytes([1, 6, 1, 2, 3, 4, 5, 6]), cards.PAGES | 0xA000)])
+        s = FakeSession(bytes([0, 2, 7, 3]))
+        self.assertEqual(asyncio.run(cards.stub_pages(s)), [7, 3])
+        self.assertEqual(s.calls, [(cards.PAGES, bytes([0]), cards.PAGES | 0xA000)])
+        self.assertEqual(cards.encode_pages(list(range(24)))[:2], bytes([1, 24]))
+        self.assertEqual(cards.encode_pages([127, 24]), bytes([1, 2, 127, 24]))  # stub 71's slots
+        for bad in ([1, 1], [128], [-1], list(range(25))):
+            with self.assertRaises(ValueError):
+                cards.encode_pages(bad)
+        with self.assertRaises(ValueError):
+            cards.decode_pages(bytes([3, 1]))
+        with self.assertRaises(ValueError):
+            asyncio.run(cards.stub_pages(FakeSession(b"\x01")))  # an older stub: BAD_REQUEST
+
+    def test_declared(self):
+        from wp2apps import install, package
+        header = b"WP2A" + bytes(package.HEADER_SIZE - 4)
+        for reply, want in ((b"\0" + header + b"WP2F\x03\x02\0\0", ["widget", "page"]),
+                            (b"\0" + header + bytes(8), []), (b"\0", None)):
+            s = FakeSession(reply)
+            self.assertEqual(asyncio.run(install.declared(s, 5)), want)
+            self.assertEqual(s.calls, [(install.INFO, bytes([5, install.INFO_FEATURES]), install.INFO | 0xA000)])
+        with self.assertRaises(ValueError):
+            asyncio.run(install.declared(FakeSession(b"\x01"), 5))
+
     def test_parse_card(self):
         self.assertEqual(cards.parse_card("view:0xB2"), View(0xB2))
         self.assertEqual(cards.parse_card("widgets:0x19,64/2"), Widgets(((0x19, 0), (64, 2))))

@@ -9,6 +9,13 @@
 // record) does: back (right swipe, 0xFFFF0071) pops the view stack to the app list, a crown press goes to the watch
 // face, crown turns (0x1E next, 0x1F previous) have nothing to scroll here.
 //
+// Several pages (stub 69): one loader, one app. The page view that holds the loader runs its app; every other page view
+// shows the last frame its app drew (`snap`), or black, until its FOCUS takes the loader over: the old view's instance
+// gets DELETE (its app stops, its blocks go), the new one is loaded as a PRELOAD would, and its LAYOUT starts the app. So only the page in
+// view runs and memory stays one app's. At the face's layout the pager lays out every card: the page nearest the face
+// keeps the loader, so the first swipe shows a running app at once. A view that is no page (the Apps menu) takes the
+// loader on PRELOAD as before.
+//
 // No writable statics: the placeholder's state lives in a RES block whose pointer StubRam keeps in `loader_entry`,
 // a word that means something else only while a loader is loaded (`State` below). Not the view's user word
 // (`data + 0xC`, where goodbye_view keeps its block): the reload at FOCUS runs PRELOAD without the view data, so
@@ -79,6 +86,15 @@ pub extern "C" fn wp3_view_proc(view_id: u32, msg: u32, data: *mut u8) -> i32 {
     let ram = crate::ble::ram();
     ram.trace[ram.trace_head as usize % ram.trace.len()] = (msg << 16) | view_id;
     ram.trace_head = ram.trace_head.wrapping_add(1);
+    if let Some(slot) = wp2_core::cards::page_slot(&wp2_core::cards::WP3, view_id) {
+        if let Some(rc) = page_msg(ram, view_id, slot, msg) {
+            return rc;
+        }
+    }
+    view_msg(ram, view_id, msg, data)
+}
+
+fn view_msg(ram: &mut StubRam, view_id: u32, msg: u32, data: *mut u8) -> i32 {
     if msg != PRELOAD && ram.loader_state == LOADED && u32::from(ram.loader_view) != view_id {
         return 0; // a view whose instance another view took over
     }
@@ -103,9 +119,17 @@ pub extern "C" fn wp3_view_proc(view_id: u32, msg: u32, data: *mut u8) -> i32 {
     }
     if msg == PRELOAD {
         ram.reload = 0;
-        ram.loader_view = view_id as u16;
+        let held = core::mem::replace(&mut ram.loader_view, view_id as u16);
         if ram.loader_state == LOADED {
+            // another page had it (stub 69): its last frame is kept, and that page shows it now
+            let old = wp2_core::cards::page_slot(&wp2_core::cards::WP3, u32::from(held)).filter(|_| u32::from(held) != view_id);
+            if let Some(old) = old {
+                snap::keep(crate::ble::wp3_ram(), old);
+            }
             loader(ram)(view_id, DELETE, null_mut()); // a second PRELOAD without DELETE
+            if let Some(old) = old {
+                snap::paint(crate::ble::wp3_ram(), old);
+            }
         } else {
             unsafe { delete(ram) }; // a placeholder left by an instance without DELETE
         }
@@ -137,6 +161,61 @@ pub extern "C" fn wp3_view_proc(view_id: u32, msg: u32, data: *mut u8) -> i32 {
         ram.loader_state = 0;
     }
     rc
+}
+
+// A page view's message before the usual handling: Some(rc) = handled here.
+fn page_msg(ram: &mut StubRam, view_id: u32, slot: u8, msg: u32) -> Option<i32> {
+    if msg == FOCUS {
+        let pages = crate::ble::wp3_ram();
+        pages.page_focus_at = now();
+        pages.page_frame_at = 0;
+    }
+    if msg == DELETE {
+        snap::drop_slot(crate::ble::wp3_ram(), slot);
+    }
+    if ram.loader_state != LOADED || u32::from(ram.loader_view) == view_id {
+        return None; // the usual way: no loader yet (it loads here), or this view holds it
+    }
+    let held = wp2_core::cards::page_slot(&wp2_core::cards::WP3, u32::from(ram.loader_view));
+    match msg {
+        // swiped in: the loader comes here, the view that had it shows its last frame
+        FOCUS => {
+            if view_msg(ram, view_id, PRELOAD, null_mut()) < 0 {
+                return Some(REFUSE);
+            }
+            None // the loader gets this FOCUS
+        }
+        PRELOAD if held.is_some() && !takes(ram, view_id) => Some(stock!(M.view_layout, fn(u32) -> i32)(view_id)),
+        PRELOAD => None, // the usual PRELOAD takes the loader over
+        LAYOUT => {
+            snap::paint(crate::ble::wp3_ram(), slot);
+            Some(0)
+        }
+        _ => Some(0),
+    }
+}
+
+// A page's PRELOAD while another page holds the loader: only the face's layout moves it (no page in view), to the page
+// nearer the face, so the first swipe finds its app running
+fn takes(ram: &StubRam, view_id: u32) -> bool {
+    use wp2_core::cards::{page_slot, stored, WP3};
+    if ram.loader_focus != 0 {
+        return false;
+    }
+    // stub 70: the stub's pages, then any an older stub left in the stock list (pagelist::order); the pager's layout
+    // read the stub's from NAND before any page view was made (pager.rs)
+    let c = stored(&wp2_core::model::WP3);
+    let (n, order) = wp2_core::pagelist::order(&WP3, &crate::ble::wp3_ram().pages, &c[..WP3.bytes]);
+    let rank = |v: u32| page_slot(&WP3, v).and_then(|s| order[..n].iter().position(|&o| o == s));
+    match (rank(view_id), rank(u32::from(ram.loader_view))) {
+        (Some(new), Some(held)) => new < held,
+        (Some(_), None) => true, // the holder is off the list
+        _ => false,
+    }
+}
+
+fn now() -> u32 {
+    stock!(M.sys_clock_tick_get, fn() -> u64)() as u32
 }
 
 fn loader(ram: &StubRam) -> Proc {
@@ -253,4 +332,90 @@ fn label(parent: Obj, x: i32, y: i32, w: i32, h: i32, text: &'static [u8]) -> Ob
     stock!(M.lv_label_set_long_mode, fn(Obj, u32) -> ())(l, LONG_DOT);
     stock!(M.lv_label_set_text, fn(Obj, *const u8) -> ())(l, text.as_ptr());
     place(l, x, y, w, h)
+}
+
+// Stub 69 with loader 13: the last frame of a page that gave the loader up, kept so its page shows it and the loader puts
+// it back when the page takes it again (`Wp3Ram.page_snap`). Each is a 434 KB ResFbHeap block, so at most `PAGE_SNAPS`,
+// and only while 1.5 MiB of the heap stays free after it: the oldest go first. A page shown on its stand-in drops the
+// picture before its block is freed.
+mod snap {
+    use super::*;
+    use wp2_core::layout::{Wp3Ram, PAGE_SNAPS, SNAP_BYTES};
+
+    const FLOOR: u32 = 0x18_0000;
+
+    fn heap_free() -> u32 {
+        unsafe { *((M.heap + M.heap_free) as *const u32) }
+    }
+
+    fn remove(ram: &mut Wp3Ram, i: usize) {
+        crate::free(ram.snap_remove(i) as *mut u8);
+    }
+
+    pub fn drop_slot(ram: &mut Wp3Ram, slot: u8) {
+        if let Some(i) = ram.snap_of(slot) {
+            remove(ram, i);
+        }
+    }
+
+    // stock 1.0.1.77: the view manager's list of live views, its head a literal in the manager's functions. Node: +0
+    // next, +4 view record (id u16 at `view_rec_id`), +0x24 surface. Surface: +0x10 buffers[2], +0x18 u8 count.
+    // Buffer: +0 pixels (RGB565), +8 u16 w, h.
+    const VIEW_LIST: u32 = 0x3805_CFB4;
+
+    fn word(a: u32) -> u32 {
+        unsafe { *(a as *const u32) }
+    }
+
+    /// Writes the page's kept frame into its view's buffers, so the pager shows it beside the page in view.
+    pub fn paint(ram: &Wp3Ram, slot: u8) {
+        let Some(i) = ram.snap_of(slot) else { return };
+        let id = M.page_view_base + u32::from(slot);
+        let mut node = word(VIEW_LIST);
+        for _ in 0..64 {
+            if node == 0 {
+                return;
+            }
+            let rec = word(node + 4);
+            if rec != 0 && word(rec + M.view_rec_id) & 0xFFFF == id {
+                break;
+            }
+            node = word(node);
+        }
+        let surface = if node == 0 { 0 } else { word(node + 0x24) };
+        if surface == 0 {
+            return;
+        }
+        let count = unsafe { *((surface + 0x18) as *const u8) }.min(2);
+        let src = ram.page_snap[i];
+        for b in 0..u32::from(count) {
+            let buf = word(surface + 0x10 + 4 * b);
+            if buf == 0 || word(buf + 8) != (SCREEN as u32) | (SCREEN as u32) << 16 {
+                continue;
+            }
+            let px = word(buf) as *mut u8;
+            unsafe { core::ptr::copy_nonoverlapping(src as *const u8, px, SNAP_BYTES as usize) };
+            port::sync_psram(&M, px, SNAP_BYTES);
+        }
+    }
+
+    pub fn keep(ram: &mut Wp3Ram, slot: u8) {
+        drop_slot(ram, slot);
+        if ram.page_fb == 0 || ram.page_drawn == 0 {
+            return; // its app drew nothing there yet
+        }
+        while let Some(i) = ram.snap_oldest().filter(|&i| i == PAGE_SNAPS - 1 || heap_free() < SNAP_BYTES + FLOOR) {
+            remove(ram, i);
+        }
+        if heap_free() < SNAP_BYTES + FLOOR {
+            return;
+        }
+        let block = crate::alloc(SNAP_BYTES);
+        if block.is_null() {
+            return;
+        }
+        unsafe { core::ptr::copy_nonoverlapping(ram.page_fb as *const u8, block, SNAP_BYTES as usize) };
+        port::sync_psram(&M, block, SNAP_BYTES);
+        ram.snap_insert(slot, block as u32);
+    }
 }

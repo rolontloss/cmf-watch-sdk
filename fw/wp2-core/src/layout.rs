@@ -2,12 +2,17 @@ use crate::chan::Ring;
 
 pub const VIEW_ID: u16 = 0xF0;
 // App slots (`StubRam::slots`): a stub before 8 takes 0..7, stubs 8..25 take 0..15 (files 0..F), and from its
-// model's `slots_stub` a model has its own count (`Model::app_slots`): 24 on the Watch 3 Pro from stub 26 and on the
-// Watch Pro 2 from stub 29 (files G..K, N..P for 16..23, `slot_name`). SLOTS_MAX bounds every model: array sizes and the shared package and protocol checks; each
-// stub refuses a slot past its own count (`proto::parse`).
+// model's `slots24_stub` 24 (files G..K, N..P for 16..23, `slot_name`): the Watch 3 Pro from stub 26, the Watch Pro 2
+// from stub 29. From `slots_stub` a model has its own count (`Model::app_slots`): SLOTS_MAX on the Watch 3 Pro from
+// stub 71 (files `24`..`127`, decimal, `slot_name`), still 24 on the Watch Pro 2. SLOTS_MAX bounds every model:
+// array sizes and the shared package and protocol checks; each stub refuses a slot past its own count
+// (`proto::parse`). Past slot 30 an app's launch goes through Wp3Ram::launch_app (LAUNCH_WIDE); slot masks are u128 in
+// the loader, so 128 is the most; the two app lists keep a few pooled rows, so the LVGL heap has room there too
+// (docs/recon.md "Watch 3 Pro (1.0.1.77): 128 app slots").
 pub const SLOTS_OLD: u8 = 8;
 pub const SLOTS_STUB8: u8 = 16;
-pub const SLOTS_MAX: u8 = 24;
+pub const SLOTS_24: u8 = 24;
+pub const SLOTS_MAX: u8 = 128;
 // the first stub whose slot count is a model's (`StubRam::slots`, `Model::slots_stub`: 26 Watch 3 Pro, 29 Watch Pro 2)
 pub const STUB_MODEL_SLOTS: u32 = 26;
 pub const LOADER_SLOT: u8 = 0xFF;
@@ -24,9 +29,14 @@ pub const LAUNCH_HIDDEN: u8 = 0x3D;
 // StubRam.launch: "Custom" in the stock's Haptic (stub 54): the loader shows its screen
 pub const LAUNCH_VIBRATION: u8 = 0x3C;
 // StubRam.launch (stub 43): LAUNCH_STOCK + i stands for stock app i (0..24) where an app has its slot + 1; only with
-// LAUNCH_BACK | LAUNCH_SHEET, a long press on its row. Past every slot + 1, before the codes above
+// LAUNCH_BACK | LAUNCH_SHEET, a long press on its row. Past every slot + 1 the byte holds, before the codes above
 pub const LAUNCH_STOCK: u8 = 0x20;
-const _: () = assert!(LAUNCH_STOCK > SLOTS_MAX && LAUNCH_STOCK + crate::hidden::ROWS <= LAUNCH_VIBRATION);
+// StubRam.launch (stub 71, Watch 3 Pro): the app is the one in Wp3Ram::launch_app (its slot + 1), for slots past
+// LAUNCH_STOCK - 2 (`StubRam::launch_app`). With LAUNCH_BACK / LAUNCH_SHEET as for a slot + 1
+pub const LAUNCH_WIDE: u8 = 0x3B;
+const _: () = assert!(LAUNCH_STOCK > SLOTS_24 && LAUNCH_STOCK + crate::hidden::ROWS <= LAUNCH_WIDE);
+const _: () = assert!(LAUNCH_WIDE < LAUNCH_VIBRATION && SLOTS_MAX as u32 <= 128 && SLOTS_MAX < ICON_SLOT, "u128 masks");
+const _: () = assert!(LAUNCH_STOCK + crate::hidden::ROWS <= LAUNCH_VIBRATION);
 pub const LOADER_ABI_MINOR: u16 = 3;
 // the stub's own release, bumped with every stub change that goes out by OTA. A host reads it with INFO for
 // STUB_SLOT (docs/abi-1.4.md, "Stub version"): the watch reports 1.0.0.73 whatever app.bin it runs, so this is the
@@ -133,6 +143,7 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 60 = Ember on the Watch Pro 2: the app list and Grid icons picked in Settings > Icon type (fw/icons/mine
 //      after Hugeicons, fw/icons/apps after figOS's, or the stock's; StubRam.icon_type), read with the accent
 //      in accent.rs `load`; no file = figOS's, as before. No new hook
+// 61 is not used
 // 62 = Ember and Cinder on the Watch Pro 2: Settings > Continuous tracking keeps the heart rate sensor on and records
 //      its raw samples (ppg.rs, TRACK_PATH, INFO of PPG_SLOT, header version 29)
 // 63 = Ember and Cinder on the Watch Pro 2: many pieces of the recording per request, and the stock's own sleep and stress
@@ -141,7 +152,29 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      SpO2 and stress with it (ppg.rs `checks`). No new hook
 // 65 = Ember and Cinder on the Watch Pro 2: today's activity, its goals and SpO2 after the sleep and stress (ppg.rs
 //      RECORDS), and a host sets the goals (proto::PpgOp::Goals). No new hook
-pub const STUB_VERSION: u32 = 65;
+// 66 = Watch 3 Pro: a crown click back the other way right after a finger scroll is no longer lost (crown.rs);
+//      stub header version 6
+// 67 = iPhone notifications closer to the phone's own (docs/notifications.md, wp2-core notice.rs): the icon pack in
+//      ICON_SLOT, the seen list (/NAND:/wp2apps/apps.seen, proto SEEN), the popup's app line, subtitle, whole message
+//      and action buttons; Watch 3 Pro only, stub header version 7
+// 68 = Watch 3 Pro: face and accent together (docs/accent-color.md, "Face and accent together"): a color picked in the
+//      stock face editor makes the accent setting follow the face (firmwares/fmc/wp3-stub accent.rs); stub header
+//      version 8. The loader sets the face's color when the user picks an accent. The Watch Pro 2 stub is unchanged
+// 69 = Watch 3 Pro: several app pages next to the face, one app at a time (docs/app-guide.md "Page"). The page in view
+//      takes the loader at its FOCUS (firmwares/fmc/wp3-stub menu.rs), the others show the app's name until then;
+//      the loader's "Add page" keeps the pages already there (cards::toggle_page `several`). No stub header change;
+//      the Watch Pro 2 stub is unchanged
+// 70 = Watch 3 Pro: the app pages apart from the stock card list (wp2-core pagelist.rs, /NAND:/wp2apps/pages), one per
+//      app slot at most, so six stock cards, a widget card and every page fit. The stub's card-list hook adds them
+//      after the stock entries at the pager's layout (firmwares/fmc/wp3-stub pager.rs); proto PAGES gets and sets them.
+//      Stub header version 9; the Watch Pro 2 stub is unchanged
+// 71 = Watch 3 Pro: 128 app slots (`Model::app_slots`, files `24`..`127`, pages 0x169..0x1D0, PUSH clocks of 24..127 in
+//      a RES block at Wp3Ram.push_top, launches past slot 30 as LAUNCH_WIDE + Wp3Ram.launch_app); the order table has 128 fields and
+//      ORDEREND (wp2-core order.rs), and a 24-field table still reads. No stub header change; the Watch Pro 2 stub is
+//      unchanged (24)
+// 72 = the `code` widget record (widget.rs T_CODE): a card in the app's own two colors with a square code (a QR)
+//      and its lines, on both watches
+pub const STUB_VERSION: u32 = 72;
 pub const STUB_HIDE_APPS: u32 = 48;
 
 /// This stub has StubRam::volume (in 38 the byte is not cleared).
@@ -152,6 +185,10 @@ pub fn has_volume(version: u32) -> bool {
 const _: () = assert!(STUB_VERSION >= crate::model::WP2.slots_stub && STUB_VERSION >= crate::model::WP3.slots_stub);
 /// the Watch 3 Pro's first stub with widget cards and app pages (the loader's sheet offers them from this one on)
 pub const STUB_WP3_CARDS: u32 = 32;
+/// the Watch 3 Pro's first stub with several app pages (the loader's "Add page" keeps the others from this one on)
+pub const STUB_WP3_PAGES: u32 = 69;
+/// the Watch 3 Pro's first stub that keeps the pages apart from the stock card list (`pagelist`, proto PAGES)
+pub const STUB_WP3_PAGE_LIST: u32 = 70;
 // INFO for this slot answers the stub's version instead of a package header; an older stub answers BadRequest
 pub const STUB_SLOT: u8 = 0xFE;
 // the emoji pack of stubs 15..32, /NAND:/wp2apps/M.pkg: refused now, and the file deleted at boot. Not to be reused: an
@@ -164,6 +201,13 @@ pub const SHELL_SIZE: u32 = 0x40_0000;
 pub const WASM_SLOT: u8 = 0xFB;
 // /NAND2:, a FAT volume in res_e (stub nand2.rs): INFO of this slot answers its state (StubRam::volume)
 pub const VOLUME_SLOT: u8 = 0xFA;
+// stub 67: BEGIN/DELETE for this slot install or remove the notification icon pack, /NAND:/wp2apps/T.pkg (notice.rs)
+pub const ICON_SLOT: u8 = 0xF8;
+// stub 67: the ANCS app ids the watch has seen (notice::Seen), read by the phone with proto SEEN
+pub const SEEN_PATH: &[u8] = b"/NAND:/wp2apps/apps.seen\0";
+/// stub 67: who decides which apps notify. Absent: every app (the stub opens the stock per-app mask for each
+/// notification, so no phone app is needed). A first byte `p`: the mask a phone app wrote, as stock.
+pub const NOTIFY_PATH: &[u8] = b"/NAND:/wp2apps/notify.cfg\0";
 // the pulse recorder (stub ppg.rs): INFO of this slot with an op (proto::PpgOp); BadRequest without it
 pub const PPG_SLOT: u8 = 0xF9;
 pub const STUB_RAM: u32 = 0x3871_EEC0;
@@ -278,20 +322,38 @@ pub fn icon_type_name(t: u8) -> &'static [u8] {
 }
 
 // The one character that names a slot's files: 0..9, A..F for 0..15 (as before stub 26), G..K, N..P for 16..23 (L is
-// the loader, M the old emoji pack); `_` for anything else, which no stub installs (`proto::parse`).
-pub const SLOT_NAMES: &[u8; SLOTS_MAX as usize] = b"0123456789ABCDEFGHIJKNOP";
+// the loader, M the old emoji pack, S the shell, T the icon pack, W a figOS app); decimal for 24..127 (stub 71, the
+// Watch 3 Pro: `24.pkg`, `127_d_on`); `_` for anything else, which no stub installs (`proto::parse`).
+pub const SLOT_NAMES: &[u8; SLOTS_24 as usize] = b"0123456789ABCDEFGHIJKNOP";
 
-pub fn slot_name(slot: u8) -> u8 {
+// the decimal names of 24..SLOTS_MAX, three bytes each: two digits and a NUL below 100, else three digits
+const WIDE_NAMES: [[u8; 3]; (SLOTS_MAX - SLOTS_24) as usize] = {
+    let mut t = [[0u8; 3]; (SLOTS_MAX - SLOTS_24) as usize];
+    let mut s = SLOTS_24;
+    while s < SLOTS_MAX {
+        let i = (s - SLOTS_24) as usize;
+        t[i] = if s < 100 { [b'0' + s / 10, b'0' + s % 10, 0] } else { [b'0' + s / 100, b'0' + s / 10 % 10, b'0' + s % 10] };
+        s += 1;
+    }
+    t
+};
+
+pub fn slot_name(slot: u8) -> &'static [u8] {
+    let s = usize::from(slot);
     match slot {
-        LOADER_SLOT => b'L',
-        EMOJI_SLOT => b'M',
-        SHELL_SLOT => b'S',
-        WASM_SLOT => b'W',
-        _ => SLOT_NAMES.get(usize::from(slot)).copied().unwrap_or(b'_'),
+        LOADER_SLOT => b"L",
+        EMOJI_SLOT => b"M",
+        SHELL_SLOT => b"S",
+        WASM_SLOT => b"W",
+        ICON_SLOT => b"T",
+        _ if slot < SLOTS_24 => &SLOT_NAMES[s..s + 1],
+        _ if slot < SLOTS_MAX => &WIDE_NAMES[s - SLOTS_24 as usize][..if slot < 100 { 2 } else { 3 }],
+        _ => b"_",
     }
 }
 
-/// The app slot a file name character stands for (`slot_name`'s inverse for 0..SLOTS_MAX).
+/// The app slot a one-character file name stands for (`slot_name`'s inverse for 0..23, the slots of the Watch Pro 2,
+/// whose stub and loader parse names); a two-digit name is never taken for one (its second byte is no `.` or `_`).
 pub fn name_slot(c: u8) -> Option<u8> {
     SLOT_NAMES.iter().position(|&n| n == c).map(|i| i as u8)
 }
@@ -321,10 +383,11 @@ pub fn file_path_in(dir: &[u8], slot: u8, ext: &[u8; 3]) -> [u8; 24] {
     let name = slot_name(slot);
     let dir = &dir[..dir.len() - 1];
     path[..dir.len()].copy_from_slice(dir);
+    let at = dir.len() + 1 + name.len();
     path[dir.len()] = b'/';
-    path[dir.len() + 1] = name;
-    path[dir.len() + 2] = b'.';
-    path[dir.len() + 3..dir.len() + 6].copy_from_slice(ext);
+    path[dir.len() + 1..at].copy_from_slice(name);
+    path[at] = b'.';
+    path[at + 1..at + 4].copy_from_slice(ext);
     path
 }
 
@@ -391,7 +454,7 @@ pub struct StubRam {
     pub version_magic: u32,
     pub stub_version: u32,
     // stub 8, PUSH: millis() | 1 of the last write per slot, [widget, blob]; 0 = none since boot. Slots 16..23 are in
-    // push_at_hi, at the end, so no field moves
+    // push_at_hi, at the end, and 24.. (the Watch 3 Pro, stub 71) in the RES block at Wp3Ram::push_top, so no field moves
     pub push_at: [[u32; 2]; SLOTS_STUB8 as usize],
     // stub 13: late-resumes since boot (the screen woke up, with AOD or without), counted on the UI thread by the
     // stub's hook on `bl 0x100C286C` (wfproc.rs wp2_wake); a type 5 face widget plays its first clip again on a change
@@ -441,13 +504,14 @@ pub struct StubRam {
     // stub 28 (fw/wp2-stub/src/alarm.rs): its `extern "C" fn(slot, delay_ms)`, 0 on the Watch 3 Pro; alarm::due times
     // per slot; when the screen's hold ends
     pub alarm: u32,
-    pub alarms: [u32; SLOTS_MAX as usize],
+    // SLOTS_24: the Watch Pro 2's slots (the Watch 3 Pro has no alarms); fixed, so the fields after it stay put
+    pub alarms: [u32; SLOTS_24 as usize],
     pub alarm_light: u32,
     // a bit per slot: due and not handed to its app yet; the user was told while another app ran (the loader)
     pub alarm_due: core::sync::atomic::AtomicU32,
     pub alarm_told: core::sync::atomic::AtomicU32,
     // stub 29: push_at for slots 16..23
-    pub push_at_hi: [[u32; 2]; (SLOTS_MAX - SLOTS_STUB8) as usize],
+    pub push_at_hi: [[u32; 2]; (SLOTS_24 - SLOTS_STUB8) as usize],
     // stub 31: tick (ms | 1) of the last BLE disconnect alert, for 4-second debounce across the 3 hooks (ble.rs)
     pub disconn_tick: u32,
     // stub 32: bumped after every write of a `.wgt` record (the stub's PUSH, the loader's save_widget). Both watches
@@ -502,15 +566,139 @@ pub struct StubRam {
     pub music: u32,
 }
 
+/// Where `Wp3Ram` starts in the model's 4 KiB, right after StubRam's ceiling.
+pub const WP3_RAM_AT: u32 = 0xE00;
+
+/// The Watch 3 Pro FMC stub's own state (firmwares/fmc/wp3-stub), past StubRam's 0xE00 ceiling in the rest of the
+/// model's STUB_RAM_SIZE. The Watch Pro 2 keeps msg.rs's buffer and bat.rs's subscription there; the Watch 3 Pro uses
+/// neither, so StubRam stays as it is for every firmware. The stub zeroes it at boot with StubRam; read it only on a
+/// Watch 3 Pro, from a stub whose version has the field.
+#[repr(C)]
+pub struct Wp3Ram {
+    // goal buzz (stub header version 5, goal.rs): the type 5 widget states that opted in, the rhythm's lv_timer, the
+    // tick clock (ms) at the tap and the strength last sent to the chip
+    pub goal_widgets: [u32; crate::goal::WIDGETS],
+    pub goal_timer: u32,
+    pub goal_start: u32,
+    pub goal_sent: u8,
+    // notifications (stub 67, notice.rs): their state block in ResFbHeap, 0 until the first ANCS request
+    pub notice: u32,
+    // several app pages (stub 69, menu.rs). `page_focus_at` is the tick (ms) of the last FOCUS of a page
+    // view, `page_frame_at` that of the loader's first app frame on a page after it, 0 until then: the time from
+    // a swipe to the app's screen, kept for measuring it on a watch (RAM reads in the emulator)
+    pub page_focus_at: u32,
+    pub page_frame_at: u32,
+    // loader 13 on stub 69: the framebuffer of the page app the loader runs (0 = none) and 1 once that app drew into it.
+    // The stub copies that frame into `page_snap` when another page takes the loader and writes it into that page
+    // view's surface buffer, so the page slides in showing it; the loader puts it back in its framebuffer when the page
+    // takes the loader again. `page_snap`: RES blocks of one 466 x 466 RGB565 frame, newest first, 0 = none;
+    // `page_snap_slot[i]` is the app slot of `page_snap[i]`.
+    pub page_fb: u32,
+    pub page_drawn: u32,
+    pub page_snap: [u32; PAGE_SNAPS],
+    pub page_snap_slot: [u8; 4],
+    // the page list (stub 70, pagelist.rs): the app pages, read from /NAND:/wp2apps/pages once `pages_loaded` is 1, and
+    // `pager_ids` the RES block the card-list hook fills for the pager (two id arrays, one per stock pager record;
+    // pager.rs), 0 until the first layout
+    pub pages: crate::pagelist::List,
+    pub pages_loaded: u8,
+    pub pager_ids: u32,
+    // stub 71: StubRam::push_at for slots 24.. (StubRam is full): a RES block of PUSH_TOP_BYTES the stub takes at the
+    // first PUSH of such a slot (`StubRam::push_top`), 0 until then
+    pub push_top: u32,
+    // stub 71: the app of a LAUNCH_WIDE launch, slot + 1 (`StubRam::launch_app`, `launch_want`)
+    pub launch_app: u8,
+}
+
+/// Wp3Ram::push_top's block: [widget, blob] clocks of slots 24..SLOTS_MAX.
+pub const PUSH_TOP_BYTES: u32 = 8 * (SLOTS_MAX - SLOTS_24) as u32;
+
+/// How many page frames the stub keeps (each `SNAP_BYTES` of ResFbHeap).
+pub const PAGE_SNAPS: usize = 3;
+/// A snapshot block: one 466 x 466 RGB565 frame.
+pub const SNAP_BYTES: u32 = 466 * 466 * 2;
+
+impl Wp3Ram {
+    /// The snapshot of `slot`'s page: its index in `page_snap`.
+    pub fn snap_of(&self, slot: u8) -> Option<usize> {
+        (0..PAGE_SNAPS).find(|&i| self.page_snap[i] != 0 && self.page_snap_slot[i] == slot)
+    }
+
+    /// Takes snapshot `i` out of the table (the later ones move up) and returns its block, which the caller frees.
+    pub fn snap_remove(&mut self, i: usize) -> u32 {
+        let block = self.page_snap[i];
+        for j in i..PAGE_SNAPS - 1 {
+            self.page_snap[j] = self.page_snap[j + 1];
+            self.page_snap_slot[j] = self.page_snap_slot[j + 1];
+        }
+        self.page_snap[PAGE_SNAPS - 1] = 0;
+        self.page_snap_slot[PAGE_SNAPS - 1] = 0;
+        block
+    }
+
+    /// The oldest snapshot, the first to go when memory is short or the table is full.
+    pub fn snap_oldest(&self) -> Option<usize> {
+        (0..PAGE_SNAPS).rev().find(|&i| self.page_snap[i] != 0)
+    }
+
+    /// Puts `block` first as `slot`'s snapshot. The caller has made room (`snap_oldest` + `snap_remove`).
+    pub fn snap_insert(&mut self, slot: u8, block: u32) {
+        for j in (1..PAGE_SNAPS).rev() {
+            self.page_snap[j] = self.page_snap[j - 1];
+            self.page_snap_slot[j] = self.page_snap_slot[j - 1];
+        }
+        self.page_snap[0] = block;
+        self.page_snap_slot[0] = slot;
+    }
+}
+
+const _: () = assert!(WP3_RAM_AT as usize + core::mem::size_of::<Wp3Ram>() <= STUB_RAM_SIZE as usize);
+
 pub const NO_FACE: u8 = 0xFF;
 
 pub const VERSION_MAGIC: u32 = 0x5653_5057; // "WPSV"
 
 impl StubRam {
-    // PUSH's [widget, blob] times of `slot` (0..SLOTS_MAX)
-    pub fn push_at(&mut self, slot: u8) -> &mut [u32; 2] {
+    // Slots past 23 exist only on the Watch 3 Pro, whose Wp3Ram follows this StubRam in the same 4 KiB block
+    fn wp3(&mut self) -> &mut Wp3Ram {
+        unsafe { &mut *((self as *mut Self as *mut u8).add(WP3_RAM_AT as usize) as *mut Wp3Ram) }
+    }
+
+    /// PUSH's [widget, blob] times of `slot` (0..SLOTS_MAX). None for a slot past 23 before the stub gave Wp3Ram::push_top
+    /// its block (`set_push_top`)
+    pub fn push_at(&mut self, slot: u8) -> Option<&mut [u32; 2]> {
         let s = usize::from(slot);
-        if s < SLOTS_STUB8 as usize { &mut self.push_at[s] } else { &mut self.push_at_hi[s - SLOTS_STUB8 as usize] }
+        match s {
+            _ if s < SLOTS_STUB8 as usize => Some(&mut self.push_at[s]),
+            _ if s < SLOTS_24 as usize => Some(&mut self.push_at_hi[s - SLOTS_STUB8 as usize]),
+            _ if s < SLOTS_MAX as usize => {
+                let block = self.wp3().push_top as usize as *mut [u32; 2];
+                (!block.is_null()).then(|| unsafe { &mut *block.add(s - SLOTS_24 as usize) })
+            }
+            _ => None,
+        }
+    }
+
+    /// Gives slots 24.. their PUSH clocks: `block`, PUSH_TOP_BYTES of zeros (kept for the boot).
+    pub fn set_push_top(&mut self, block: u32) {
+        self.wp3().push_top = block;
+    }
+
+    /// `launch` for the app in `slot` with LAUNCH_BACK / LAUNCH_SHEET in `flags`: slot + 1 in the byte, or past what it
+    /// holds (slots from LAUNCH_STOCK - 1 on, the Watch 3 Pro) LAUNCH_WIDE and slot + 1 in Wp3Ram::launch_app
+    pub fn launch_app(&mut self, slot: u8, flags: u8) {
+        let code = slot + 1;
+        self.launch = if code < LAUNCH_STOCK {
+            code | flags
+        } else {
+            self.wp3().launch_app = code;
+            LAUNCH_WIDE | flags
+        };
+    }
+
+    /// The slot + 1 or code a launch byte without its flags stands for: LAUNCH_WIDE is Wp3Ram::launch_app's app
+    pub fn launch_want(&mut self, want: u8) -> u8 {
+        if want == LAUNCH_WIDE { core::mem::take(&mut self.wp3().launch_app) } else { want }
     }
 
     // the stub's release as the loader sees it; 0 for any stub before the field (7 and older, all with 8 slots)
@@ -522,6 +710,7 @@ impl StubRam {
     pub fn slots(&self, model: &crate::model::Model) -> u8 {
         match self.version() {
             v if v >= model.slots_stub => model.app_slots as u8,
+            v if v >= model.slots24_stub => SLOTS_24,
             v if v >= 8 => SLOTS_STUB8,
             _ => SLOTS_OLD,
         }
@@ -534,6 +723,11 @@ pub const APP_PAUSED: u8 = 2;
 
 const _: () = assert!(core::mem::size_of::<StubRam>() <= 0xE00);
 
+/// The Watch 3 Pro's Wp3Ram (`stub_ram` is the model's StubRam address).
+pub fn wp3_ram(stub_ram: u32) -> &'static mut Wp3Ram {
+    unsafe { &mut *((stub_ram + WP3_RAM_AT) as *mut Wp3Ram) }
+}
+
 #[cfg(target_os = "none")]
 pub fn stub_ram() -> &'static mut StubRam {
     unsafe { &mut *(STUB_RAM as *mut StubRam) }
@@ -543,6 +737,43 @@ pub fn stub_ram() -> &'static mut StubRam {
 mod tests {
     use super::*;
     use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn page_snaps_newest_first() {
+        let mut ram: Wp3Ram = unsafe { core::mem::zeroed() };
+        assert_eq!(ram.snap_of(0), None, "slot 0 is a real slot: an empty entry is a 0 block");
+        assert_eq!(ram.snap_oldest(), None);
+        ram.snap_insert(4, 0x100);
+        ram.snap_insert(1, 0x200);
+        ram.snap_insert(7, 0x300);
+        assert_eq!((ram.page_snap, &ram.page_snap_slot[..3]), ([0x300, 0x200, 0x100], &[7, 1, 4][..]));
+        assert_eq!((ram.snap_of(4), ram.snap_of(1), ram.snap_of(2)), (Some(2), Some(1), None));
+        // full: the oldest goes before a new one
+        let old = ram.snap_oldest().unwrap();
+        assert_eq!(ram.snap_remove(old), 0x100);
+        ram.snap_insert(2, 0x400);
+        assert_eq!(ram.page_snap, [0x400, 0x300, 0x200]);
+        // the middle one taken back by its page
+        assert_eq!(ram.snap_remove(ram.snap_of(7).unwrap()), 0x300);
+        assert_eq!((ram.page_snap, &ram.page_snap_slot[..2]), ([0x400, 0x200, 0], &[2, 1][..]));
+        assert_eq!(ram.snap_oldest(), Some(1));
+    }
+
+    #[test]
+    fn wp3_ram_offsets() {
+        // docs/abi-1.4.md, "Several pages and declarations over INFO": the pages' fields as RAM reads see them
+        assert_eq!(offset_of!(Wp3Ram, notice), 0x1C);
+        assert_eq!(offset_of!(Wp3Ram, page_focus_at), 0x20);
+        assert_eq!(offset_of!(Wp3Ram, page_fb), 0x28);
+        assert_eq!(offset_of!(Wp3Ram, page_snap), 0x30);
+        assert_eq!(offset_of!(Wp3Ram, page_snap_slot), 0x3C);
+        assert_eq!(offset_of!(Wp3Ram, pages), 0x40);
+        assert_eq!(offset_of!(Wp3Ram, pages_loaded), 0x59);
+        assert_eq!(offset_of!(Wp3Ram, pager_ids), 0x5C);
+        assert_eq!(offset_of!(Wp3Ram, push_top), 0x60);
+        assert_eq!(offset_of!(Wp3Ram, launch_app), 0x64);
+        assert_eq!(size_of::<Wp3Ram>(), 0x68);
+    }
 
     #[test]
     fn stub_ram_offsets() {
@@ -618,6 +849,10 @@ mod tests {
         assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (16, 24));
         ram.stub_version = 29;
         assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (24, 24));
+        ram.stub_version = 70; // the last 24-slot stub on the Watch 3 Pro
+        assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (24, 24));
+        ram.stub_version = 71;
+        assert_eq!((ram.slots(&WP2), ram.slots(&WP3)), (24, SLOTS_MAX));
         assert!(WP2.app_slots <= SLOTS_MAX as u32 && WP3.app_slots <= SLOTS_MAX as u32);
     }
 
@@ -629,15 +864,49 @@ mod tests {
         assert_eq!(&slot_path(20, false)[..21], b"/NAND:/wp2apps/K.pkg\0");
         assert_eq!(&slot_path(21, false)[..21], b"/NAND:/wp2apps/N.pkg\0");
         assert_eq!(&slot_path(23, true)[..21], b"/NAND:/wp2apps/P.tmp\0");
-        assert_eq!(slot_name(24), b'_');
+        assert_eq!(&slot_path(24, false)[..22], b"/NAND:/wp2apps/24.pkg\0");
+        assert_eq!(&slot_path(99, true)[..22], b"/NAND:/wp2apps/99.tmp\0");
+        assert_eq!(&slot_path(100, false)[..23], b"/NAND:/wp2apps/100.pkg\0");
+        assert_eq!(&slot_path(127, true)[..23], b"/NAND:/wp2apps/127.tmp\0");
+        assert_eq!(slot_name(SLOTS_MAX), b"_");
         let mut seen = std::collections::HashSet::new();
-        for s in (0..SLOTS_MAX).chain([LOADER_SLOT, EMOJI_SLOT, SHELL_SLOT, WASM_SLOT]) {
+        for s in (0..SLOTS_MAX).chain([LOADER_SLOT, EMOJI_SLOT, SHELL_SLOT, WASM_SLOT, ICON_SLOT]) {
             assert!(seen.insert(slot_name(s)), "slot {s} shares a name");
         }
-        for s in 0..SLOTS_MAX {
-            assert_eq!(name_slot(slot_name(s)), Some(s));
+        for s in 0..SLOTS_24 {
+            assert_eq!(name_slot(slot_name(s)[0]), Some(s));
         }
         assert_eq!((name_slot(b'L'), name_slot(b'M'), name_slot(b'S'), name_slot(b'W'), name_slot(b'_')), (None, None, None, None, None));
+        assert_eq!(name_slot(b'T'), None);
+        // the longest paths still fit 24 bytes with their NUL
+        assert_eq!(&file_path_in(DIR2, 79, b"pkg"), b"/NAND2:/wp2apps/79.pkg\0\0");
+        assert_eq!(&file_path_in(DIR2, 127, b"pkg"), b"/NAND2:/wp2apps/127.pkg\0", "the longest: 23 bytes and the NUL");
+        assert_eq!(named_path(127, b"d_on"), *b"/NAND:/wp2apps/127_d_on\0");
+    }
+
+    #[test]
+    fn wide_launch() {
+        let mut block = [0u32; (STUB_RAM_SIZE / 4) as usize];
+        let ram = unsafe { &mut *(block.as_mut_ptr() as *mut StubRam) };
+        ram.launch_app(29, LAUNCH_BACK);
+        assert_eq!(ram.launch, 30 | LAUNCH_BACK);
+        assert_eq!(ram.launch_want(30), 30);
+        ram.launch_app(30, LAUNCH_SHEET);
+        assert_eq!(ram.launch, 31 | LAUNCH_SHEET, "31 is still below LAUNCH_STOCK");
+        ram.launch_app(SLOTS_MAX - 1, LAUNCH_BACK | LAUNCH_SHEET);
+        assert_eq!(ram.launch, LAUNCH_WIDE | LAUNCH_BACK | LAUNCH_SHEET);
+        assert_eq!(ram.launch_want(LAUNCH_WIDE), SLOTS_MAX);
+        assert_eq!(ram.launch_want(LAUNCH_WIDE), 0, "taken");
+        assert!(ram.push_at(SLOTS_MAX - 1).is_none(), "no block yet");
+        let mut top = [[0u32; 2]; (SLOTS_MAX - SLOTS_24) as usize];
+        ram.set_push_top(top.as_mut_ptr() as usize as u32);
+        if usize::BITS == 32 {
+            *ram.push_at(SLOTS_MAX - 1).unwrap() = [5, 6];
+            assert_eq!(top[(SLOTS_MAX - SLOTS_24 - 1) as usize], [5, 6]);
+        }
+        assert!(ram.push_at(SLOTS_MAX).is_none());
+        *ram.push_at(3).unwrap() = [1, 2];
+        assert_eq!(ram.push_at[3], [1, 2]);
     }
 
     #[test]

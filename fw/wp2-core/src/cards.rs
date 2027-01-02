@@ -58,7 +58,8 @@ pub const WP3: Fmt = Fmt {
     param_u16: true,
     app_widget: 0x18,
     page_view: 0x151,
-    slots: 24,
+    // stub 71: layout::SLOTS_MAX, views 0x151 + slot (stub 26..70: 24, 0x151..0x168)
+    slots: crate::layout::SLOTS_MAX,
     mapped: true,
     near_face_last: true,
 };
@@ -153,9 +154,38 @@ fn insert<'a>(f: &Fmt, c: &'a mut [u8], i: usize) -> &'a mut [u8] {
     e
 }
 
-/// the entry index of the app page, if one is listed
-fn page_at(f: &Fmt, c: &[u8]) -> Option<usize> {
-    (0..len(f, c)).find(|&i| view(f, c, i).is_some_and(|v| page_slot(f, v.into()).is_some()))
+fn is_page(f: &Fmt, c: &[u8], i: usize) -> bool {
+    view(f, c, i).is_some_and(|v| page_slot(f, v.into()).is_some())
+}
+
+/// the entry index of the app's page, if it is listed
+fn page_of(f: &Fmt, c: &[u8], slot: u8) -> Option<usize> {
+    (0..len(f, c)).find(|&i| view(f, c, i) == Some(f.page_view + u16::from(slot)))
+}
+
+/// Where the app pages next to the face start: on a model that shows the last entry next to the face, the first of the
+/// pages that end the list (`n` without any); else the entry after the pages that begin it (0 without any).
+fn page_edge(f: &Fmt, c: &[u8]) -> usize {
+    let n = len(f, c);
+    if f.near_face_last {
+        (0..n).rev().take_while(|&i| is_page(f, c, i)).last().unwrap_or(n)
+    } else {
+        (0..n).take_while(|&i| is_page(f, c, i)).count()
+    }
+}
+
+/// The app pages in the order a swipe from the face shows them, as slots: (count, slots).
+pub fn pages(f: &Fmt, c: &[u8]) -> (usize, [u8; ENTRIES]) {
+    let mut out = [0u8; ENTRIES];
+    let mut n = 0;
+    let order: [usize; ENTRIES] = core::array::from_fn(|k| if f.near_face_last { ENTRIES - 1 - k } else { k });
+    for i in order.into_iter().filter(|&i| i < len(f, c)) {
+        if let Some(s) = view(f, c, i).and_then(|v| page_slot(f, v.into())) {
+            out[n] = s;
+            n += 1;
+        }
+    }
+    (n, out)
 }
 
 fn remove(f: &Fmt, c: &mut [u8], i: usize) {
@@ -212,7 +242,7 @@ pub fn has_page(f: &Fmt, c: &[u8], slot: u8) -> bool {
 }
 
 /// Adds the app's widget (to the last card that holds only app widgets and has room, else a new card at the end; on
-/// the Watch 3 Pro, where the end is next to the face, before the app page there, so the page stays next to the
+/// the Watch 3 Pro, where the end is next to the face, before the app pages there, so the pages stay next to the
 /// face), or removes it (and its card once empty). Ok(true) = now shown.
 pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
     for i in 0..len(f, c) {
@@ -233,10 +263,7 @@ pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
     let i = match last {
         Some(i) => i,
         None if n < ENTRIES => {
-            let at = match page_at(f, c) {
-                Some(p) if f.near_face_last && p == n - 1 => p,
-                _ => n,
-            };
+            let at = if f.near_face_last { page_edge(f, c) } else { n };
             insert(f, c, at)[0] = WIDGETS;
             at
         }
@@ -249,24 +276,34 @@ pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
     Ok(true)
 }
 
-/// Makes the app the page next to the face (the first card, on the Watch 3 Pro the last; another app's page goes,
-/// one loader runs one app), or removes it. Ok(true) = now shown.
-pub fn toggle_page(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
-    let was = has_page(f, c, slot);
-    while let Some(i) = page_at(f, c) {
+/// Adds the app's page or removes it. Ok(true) = now shown. With no page yet it goes next to the face (the first card,
+/// on the Watch 3 Pro the last). `several`: the stub runs several pages, one app at a time (Watch 3 Pro from stub 69,
+/// `layout::STUB_WP3_PAGES`); a new one goes after the pages already there, farthest from the face, and the others stay
+/// in their order (the phone reorders them). Else it replaces the page there (one loader view, one app).
+pub fn toggle_page(f: &Fmt, c: &mut [u8], slot: u8, several: bool) -> Result<bool, Full> {
+    if let Some(i) = page_of(f, c, slot) {
         remove(f, c, i);
-    }
-    if was {
         return Ok(false);
     }
-    let n = len(f, c);
-    if n == ENTRIES {
+    if !several {
+        while let Some(i) = (0..len(f, c)).find(|&i| is_page(f, c, i)) {
+            remove(f, c, i);
+        }
+    }
+    if len(f, c) == ENTRIES {
         return Err(Full);
     }
-    let e = insert(f, c, if f.near_face_last { n } else { 0 });
+    let e = insert(f, c, page_edge(f, c));
     let v = (f.page_view + u16::from(slot)).to_le_bytes();
     e[..4].copy_from_slice(&[VIEW, 0, v[0], v[1]]);
     Ok(true)
+}
+
+/// Takes the app's page out of the list (stub 70 keeps pages apart, `pagelist`). True if it was there.
+pub fn forget_page(f: &Fmt, c: &mut [u8], slot: u8) -> bool {
+    let Some(i) = page_of(f, c, slot) else { return false };
+    remove(f, c, i);
+    true
 }
 
 /// Drops the app's widget and page (the app is deleted). True if anything changed.
@@ -276,8 +313,8 @@ pub fn forget(f: &Fmt, c: &mut [u8], slot: u8) -> bool {
         let _ = toggle_widget(f, c, slot);
         changed = true;
     }
-    if has_page(f, c, slot) {
-        let _ = toggle_page(f, c, slot);
+    if let Some(i) = page_of(f, c, slot) {
+        remove(f, c, i);
         changed = true;
     }
     changed
@@ -353,6 +390,8 @@ mod tests {
 
     const ENTRY: usize = WP2.entry;
 
+    const SEVERAL: bool = true;
+
     fn cards(entries: &[&[u8]]) -> Cards {
         let mut c = [0u8; WP2.bytes];
         for (i, e) in entries.iter().enumerate() {
@@ -385,14 +424,14 @@ mod tests {
     fn one_page_app_first() {
         let f = &WP2;
         let mut c = cards(&[&[WIDGETS, 0, 1, 0x40, 0]]);
-        assert_eq!(toggle_page(f, &mut c, 3), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 3, false), Ok(true));
         assert_eq!(&c[..4], &[VIEW, 0, 0xFB, 0]);
         assert_eq!(&c[12..17], &[WIDGETS, 0, 1, 0x40, 0]);
-        assert_eq!(toggle_page(f, &mut c, 1), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 1, false), Ok(true));
         assert_eq!(&c[..4], &[VIEW, 0, 0xF9, 0], "the other app's page goes");
         assert_eq!(len(f, &c), 2);
         assert!(has_page(f, &c, 1) && !has_page(f, &c, 3));
-        assert_eq!(toggle_page(f, &mut c, 1), Ok(false));
+        assert_eq!(toggle_page(f, &mut c, 1, false), Ok(false));
         assert_eq!(&c[..5], &[WIDGETS, 0, 1, 0x40, 0]);
         assert_eq!(len(f, &c), 1);
     }
@@ -401,7 +440,7 @@ mod tests {
     fn full_list_and_forget() {
         let f = &WP2;
         let mut c = cards(&[&[VIEW, 0, 1, 0][..]; 8]);
-        assert_eq!(toggle_page(f, &mut c, 0), Err(Full));
+        assert_eq!(toggle_page(f, &mut c, 0, SEVERAL), Err(Full));
         assert_eq!(toggle_widget(f, &mut c, 0), Err(Full));
         let mut c = cards(&[&[VIEW, 0, 0xF8, 0], &[WIDGETS, 0, 2, 0x40, 1, 0x40, 2]]);
         assert!(forget(f, &mut c, 0));
@@ -446,7 +485,10 @@ mod tests {
         assert_eq!(page_slot(&WP3, 0x147), None, "the menu view is no page");
         assert_eq!(page_slot(&WP3, 0x151), Some(0));
         assert_eq!(page_slot(&WP3, 0x168), Some(23));
-        assert_eq!(page_slot(&WP3, 0x169), None);
+        assert_eq!(page_slot(&WP3, 0x169), Some(24), "stub 71");
+        let last = 0x151 + u32::from(crate::layout::SLOTS_MAX) - 1;
+        assert_eq!(page_slot(&WP3, last), Some(crate::layout::SLOTS_MAX - 1));
+        assert_eq!(page_slot(&WP3, last + 1), None);
     }
 
     #[test]
@@ -514,7 +556,7 @@ mod tests {
         assert_eq!(c[72 + 7 + 8], 0x18);
         assert_eq!(&c[72 + 10 + 8..72 + 12 + 8], &[24, 0]);
         assert!(has_widget(f, &c, 14) && has_widget(f, &c, 23) && !has_widget(f, &c, 0));
-        assert_eq!(toggle_page(f, &mut c, 14), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 14, SEVERAL), Ok(true));
         assert_eq!(&c[3 * 36..3 * 36 + 4], &[VIEW, 0, 0x5F, 0x01], "page 0x151 + 14 last: next to the face");
         assert!(has_page(f, &c, 14));
         assert!(forget(f, &mut c, 14));
@@ -536,19 +578,19 @@ mod tests {
         assert_eq!(toggle_widget(f, &mut c, 0), Ok(true));
         assert_eq!(&c[..6 * 36], &stock[..6 * 36], "the stock cards stay");
         assert_eq!(&c[6 * 36..6 * 36 + 12], &[WIDGETS, 0, 1, 0, 0, 0, 0, 0x18, 0, 0, 1, 0]);
-        assert_eq!(toggle_page(f, &mut c, 0), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 0, SEVERAL), Ok(true));
         assert_eq!(&c[..6 * 36], &stock[..6 * 36], "the stock cards stay where they were");
         assert_eq!(&c[7 * 36..7 * 36 + 4], &[VIEW, 0, 0x51, 0x01], "the page is last: next to the face on this model");
         assert!(forget(f, &mut c, 0));
         assert_eq!(c, stock);
         // a new widget card goes before the page, so the page stays next to the face
-        assert_eq!(toggle_page(f, &mut c, 0), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 0, SEVERAL), Ok(true));
         assert_eq!(toggle_widget(f, &mut c, 2), Ok(true));
         assert_eq!(&c[6 * 36..6 * 36 + 12], &[WIDGETS, 0, 1, 0, 0, 0, 0, 0x18, 0, 0, 3, 0]);
         assert_eq!(&c[7 * 36..7 * 36 + 4], &[VIEW, 0, 0x51, 0x01]);
         assert_eq!(toggle_widget(f, &mut c, 2), Ok(false));
         assert_eq!(&c[6 * 36..6 * 36 + 4], &[VIEW, 0, 0x51, 0x01], "the emptied card goes, the page moves up");
-        assert_eq!(toggle_page(f, &mut c, 0), Ok(false));
+        assert_eq!(toggle_page(f, &mut c, 0, SEVERAL), Ok(false));
         assert_eq!(c, stock);
         // the Watch Pro 2 has no type 3: the list ends there
         let mut w = [0u8; WP2.bytes];
@@ -564,7 +606,50 @@ mod tests {
         assert_eq!(c, wp3(&[(WIDGETS, &[(1, 0), (9, 0)])]));
         let mut c = wp3(&[(VIEW, &[(0u8, 0x105u16)][..]); 8]);
         assert_eq!(toggle_widget(f, &mut c, 0), Err(Full));
-        assert_eq!(toggle_page(f, &mut c, 0), Err(Full));
+        assert_eq!(toggle_page(f, &mut c, 0, SEVERAL), Err(Full));
+    }
+
+    // stub 69: several pages on the Watch 3 Pro, the first one added next to the face, the next ones farther out
+    #[test]
+    fn wp3_several_pages() {
+        let f = &WP3;
+        let stock: [(u8, &[(u8, u16)]); 2] = [(MAPPED, &[(0, 0x21)]), (WIDGETS, &[(0x0C, 0)])];
+        let mut c = wp3(&stock);
+        assert_eq!(pages(f, &c).0, 0);
+        assert_eq!(toggle_page(f, &mut c, 4, SEVERAL), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 1, SEVERAL), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 7, SEVERAL), Ok(true));
+        let (n, s) = pages(f, &c);
+        assert_eq!(&s[..n], &[4, 1, 7], "from the face out: the first page added is next to it");
+        assert_eq!(c[4 * 36 + 2], 0x51 + 4, "next to the face: the list's last entry");
+        // a new widget card goes before the pages, which stay together next to the face
+        assert_eq!(toggle_widget(f, &mut c, 9), Ok(true));
+        assert_eq!((c[2 * 36], c[2 * 36 + 7]), (WIDGETS, 0x18));
+        let (n, s) = pages(f, &c);
+        assert_eq!(&s[..n], &[4, 1, 7]);
+        // removing one keeps the others in their order
+        assert_eq!(toggle_page(f, &mut c, 1, SEVERAL), Ok(false));
+        let (n, s) = pages(f, &c);
+        assert_eq!(&s[..n], &[4, 7]);
+        assert!(forget(f, &mut c, 4) && !has_page(f, &c, 4) && has_page(f, &c, 7));
+        assert!(forget(f, &mut c, 7) && forget(f, &mut c, 9));
+        assert_eq!(c, wp3(&stock));
+        // the eighth entry is the last one
+        for s in 0..6 {
+            assert_eq!(toggle_page(f, &mut c, s, SEVERAL), Ok(true));
+        }
+        assert_eq!(toggle_page(f, &mut c, 6, SEVERAL), Err(Full));
+        assert_eq!(pages(f, &c).0, 6);
+    }
+
+    #[test]
+    fn one_page_before_stub_45() {
+        let f = &WP3;
+        let mut c = wp3(&[]);
+        assert_eq!(toggle_page(f, &mut c, 3, false), Ok(true));
+        assert_eq!(toggle_page(f, &mut c, 5, false), Ok(true));
+        let (n, s) = pages(f, &c);
+        assert_eq!(&s[..n], &[5], "a stub with one loader view: the new page replaces the old one");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Accent color (loader of 2026-12-13; the user's setting from the loader of 2026-12-18, no ABI bump)
+# Accent color (loader of 2026-12-13; the user's setting from the loader of 2026-12-18, no ABI bump; face and accent together on the Watch 3 Pro from stub 68)
 
 An app can read the active watch face and the accent color the user picked for it in the face editor
 (long press the face -> its gear -> **Colour**). Stock side: `docs/recon.md`, "Watch face boot guard" (the
@@ -22,11 +22,16 @@ shade may read darker than on the watch).
 
 The same entry layout on 1.0.1.77, with the list at `0x38026CAC` (`wfguard::WP3`). Turning the crown in the
 Duskscape editor writes 1 to 7 to `+7`: orange, grey, red, yellow, green, cream, mint
-(`cmf_wp2_app::accent::PALETTE_WP3`, sampled from the editor's color dots in the emulator).
+(`cmf_wp2_app::accent::PALETTE_WP3`).
 
 The stock has them in one table here too: 7 colors at `0x10235316`, read by `0x100D2C74` (found by rolontloss, PR #105;
 `wp2_core::accent::FACE_WP3`). A face has a color when its list entry's `att` has bit 0x02 (`ATT_COLOUR`): the editor then
-shows a Colour page. The SDK's own palette still knows Duskscape only.
+shows a Colour page. Of the seven stock faces, Duskscape (`0x112`, att `0x0A`) and CitrusDash (`0x113`, att `0x0E`) have
+one; Lumen Beam (`0x114`), Vive Lite, BriqBot, Rainbow Lollipop and DataPulse (`0x335` to `0x338`) have att `0x08` and
+keep their own colors. The SDK's `PALETTE_WP3` holds the firmware table too, and `Face::color` names the color of any
+face with a Colour page; the values it had before, sampled from the editor's dots, were the emulator's dimmed shades.
+The emulator draws CitrusDash's tint with red and blue swapped (orange shows blue, grey stays grey), while the face
+picker's preview of it is orange: an emulator quirk, not checked on a watch.
 
 ## The call
 
@@ -189,8 +194,30 @@ accent::on_accent(s.rgb);                   // stock::BLACK or stock::WHITE for 
 ### Where the loader uses it
 
 The Watch Pro 2's Apps menu title ("Apps") draws in the effective accent. Its red Delete button stays red: it means
-danger, not the accent. The Watch 3 Pro shows apps as rows in the stock app list (stub 21), which draws no accent, so
-nothing else changes there.
+danger, not the accent. On the Watch 3 Pro a pick also sets the face's color (next section).
+
+## Face and accent together (Watch 3 Pro, stub 68, stub header version 8)
+
+On the Watch 3 Pro the accent setting and the face's color follow each other:
+
+- **Accent to face.** When the user picks a color in the Accent app or on FMC Companion's Accent page (op 2 or op 4
+  with a color or Custom), the loader also sets the active face's color to the nearest of the seven face colors (CIE76
+  ΔE on Lab, `wp2_core::accent::nearest_face_wp3`; Teal gives Mint, Amber gives Yellow, Orange and Red give
+  themselves), through the stock `set_color` (`0x100D5A94`, which refuses photo faces) and the stock save of the face
+  list (`WfmPara_Save`, `0x100D577C`): the same calls the editor makes (`wfguard::set_face_color`). Only when the face
+  has a Colour page and its color differs, so one pick is at most one write. Follow face changes nothing on the face.
+  The loader does this on any Watch 3 Pro firmware.
+- **Face to accent.** When the user picks a color in the stock face editor, the FMC stub's hook on the editor's
+  `set_color` call (`0x101CF128`, header version 8) sees the entry change from a set color to another and switches the
+  accent setting to Follow face (one `accent.cfg` write through `accent::nand`, only if it was something else). The
+  accent then is the face's color. The editor's call when it opens (with the current color, or the default when none
+  was set) changes nothing. Ember's stub (header 0x10 on) does not have this hook.
+- **No loop.** The loader's own face write calls `set_color` directly, not through the editor's call site, so the hook
+  never sees it; the hook writes only the setting, never the face.
+
+The stock screens themselves draw in the accent in Ember only (next section). An earlier version of this change (PR
+#105) repointed the 68 `movw rN, #0xFA23` of the stock UI at stub thunks on the FMC firmware; Ember's setter, chart and
+picture hooks do that job on both watches and cover the pictures too, so that part was dropped.
 
 ## Ember: the whole system
 

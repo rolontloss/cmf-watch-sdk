@@ -165,11 +165,13 @@ model! {
     menu_view: u32 = Id,
     /// app page views are page_view_base + slot (app_slots of them)
     page_view_base: u32 = Id,
-    /// app slots from stub `slots_stub` on (layout::StubRam::slots; earlier stubs take 16 or 8): files, rows, the
+    /// app slots from stub `slots_stub` on (layout::StubRam::slots; earlier stubs take 24, 16 or 8): files, rows, the
     /// order table
     app_slots: u32 = Val,
     /// the first stub that takes `app_slots` on this model
     slots_stub: u32 = Val,
+    /// the first stub that takes 24 slots on this model (layout::SLOTS_24; stubs 8 up to it take 16)
+    slots24_stub: u32 = Val,
     view_msg_preload: Option<u32> = Val,
     view_msg_layout: Option<u32> = Val,
     view_msg_delete: Option<u32> = Val,
@@ -554,6 +556,7 @@ pub const WP2: Model = Model {
     // view ids (mids 252 and 262 = pages 4 and 14 since stub 8), and the loader's wake lock is menu_view alone
     app_slots: 24,
     slots_stub: 29,
+    slots24_stub: 29,
     // mirrors wp2-loader main.rs (view proc messages)
     view_msg_preload: Some(2),
     view_msg_layout: Some(3),
@@ -934,9 +937,11 @@ pub const WP3: Model = Model {
     menu_view: 0x147,
     page_view_base: cards::WP3.page_view as u32,
     // stub 26: 8 more slots on this model; their pages (stub 32) are 0x151..0x168, above the wake-lock bound.
-    // Storage: docs/recon.md "Watch 3 Pro: 24 app slots"
-    app_slots: 24,
-    slots_stub: 26,
+    // Storage: docs/recon.md "Watch 3 Pro: 24 app slots". Stub 71: layout::SLOTS_MAX, pages 0x151 + slot, all above
+    // the wake-lock bound (0x150), where no msgbox or other id lives. Budget: docs/recon.md "Watch 3 Pro: 64 app slots"
+    app_slots: layout::SLOTS_MAX as u32,
+    slots_stub: 71,
+    slots24_stub: 26,
     // source: emu (gdb): breakpoints on view_send 0x101A132D, view_key 0x101A3E45 and a word-1 proc record: preload,
     // layout, delete, focus, defocus and key as on WP2 (goodbye_view's proc compares 2, 3, 4)
     view_msg_preload: Some(2),
@@ -983,6 +988,10 @@ pub const WP3: Model = Model {
         proto::MSG as u32,
         proto::PING as u32,
         proto::PUSH as u32,
+        // stub 67: the seen list (notice.rs); its jump table entry is the default branch, as every one here
+        proto::SEEN as u32,
+        // stub 70: the app pages (pagelist.rs); 0x90AB's jump table entry (0x100C2568 + 4 * 0x59) is the default branch
+        proto::PAGES as u32,
     ],
     // source: own (jump table entry -> `bl 0x100CD7EC`, log string app_set_not_disturb_info)
     dnd_opcode: Some(0x90A2),

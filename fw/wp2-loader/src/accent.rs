@@ -1,12 +1,14 @@
 //! ACCENT service: the active watch face and its accent color for apps, and the user's watch-wide accent
 //! (docs/accent-color.md). UI thread, like storage:: the app thread waits in `lv::submit` while this runs.
+//! On the Watch 3 Pro a pick here also sets the active face's color, and the FMC stub's face editor hook makes a color
+//! picked there the setting's (docs/accent-color.md, "Face and accent together").
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use wp2_core::accent::{self, Effective, Face, Saved};
 use wp2_core::stock::{LV_STYLE_ARC_COLOR, LV_STYLE_BG_COLOR, LV_STYLE_BORDER_COLOR, LV_STYLE_OUTLINE_COLOR,
                        LV_STYLE_TEXT_COLOR};
 use wp2_core::wfguard::Device;
 
-use crate::plat::fs;
+use crate::plat::HEAP_MODEL;
 
 /// WfmPara, the stock's face list in RAM (docs/recon.md, "Watch face boot guard"), per model.
 const DEVICE: Device = if cfg!(feature = "wp3") { wp2_core::wfguard::WP3 } else { wp2_core::wfguard::WP2 };
@@ -36,45 +38,19 @@ pub fn saved() -> Saved {
         let custom = HAS_CUSTOM.load(Ordering::Relaxed).then(|| CUSTOM.load(Ordering::Relaxed));
         return Saved { choice: c, custom };
     }
-    let mut f: fs::File = [0; 0x2C];
-    // one byte more than a version 2 file, so a longer (foreign) file reads as damaged
-    let mut raw = [0u8; accent::SETTING_BYTES + 1];
-    let mut s = Saved::default();
-    if fs::open(&mut f, accent::SETTING_PATH, fs::READ) >= 0 {
-        let n = fs::read(&mut f, &mut raw);
-        if n > 0 {
-            s = accent::decode_setting(&raw[..n as usize]);
-        }
-        fs::close(&mut f);
-    }
+    let s = accent::nand::load(HEAP_MODEL);
     remember(s);
     s
 }
 
-/// Saves the setting: a new file, then renamed over the old one, as `svc::save`. Following the face with no custom
-/// color saved deletes the file.
+/// Saves the setting (`accent::nand::save`: a new file renamed over the old one; Follow face with no custom color saved
+/// deletes the file).
 fn save(s: Saved) -> i32 {
-    fs::unlink(accent::SETTING_NEW);
-    if s == Saved::default() {
-        fs::unlink(accent::SETTING_PATH);
+    let rc = accent::nand::save(HEAP_MODEL, s);
+    if rc == 0 {
         remember(s);
-        return 0;
     }
-    let mut f: fs::File = [0; 0x2C];
-    if fs::open(&mut f, accent::SETTING_NEW, fs::WRITE | fs::CREATE) < 0 {
-        return -5;
-    }
-    let ok = fs::write(&mut f, &accent::encode_setting(s)) == accent::SETTING_BYTES as i32;
-    if fs::close(&mut f) < 0 || !ok {
-        fs::unlink(accent::SETTING_NEW);
-        return -5;
-    }
-    fs::unlink(accent::SETTING_PATH);
-    if fs::rename(accent::SETTING_NEW, accent::SETTING_PATH) < 0 {
-        return -5;
-    }
-    remember(s);
-    0
+    rc
 }
 
 /// Ember draws the face's color in a soft tone (`accent::soft`): its build points the stock at its own face colors.
@@ -99,6 +75,15 @@ pub fn app_color(prop: u32, sel: u32, value: u32) -> u32 {
         effective().rgb.into()
     } else {
         value
+    }
+}
+
+/// A pick of a color (not Follow face) also sets the active face to the nearest of its colors, the way the stock face
+/// editor sets it, so face and accent agree. Watch 3 Pro only (`DEVICE.set_color`); a face without a Colour page, or
+/// one already showing that color, is left alone, so a repeat pick writes nothing.
+fn sync_face(e: &Effective) {
+    if e.source == accent::SOURCE_USER && DEVICE.set_color != 0 {
+        unsafe { wp2_core::wfguard::set_face_color(&DEVICE, accent::nearest_face_wp3(e.rgb)) };
     }
 }
 
@@ -143,6 +128,7 @@ pub fn execute(buf: &mut [u8]) -> i32 {
                     return rc;
                 }
             }
+            sync_face(&Effective::new(new, MODEL, face().as_ref()));
             effective().response(out);
             0
         }

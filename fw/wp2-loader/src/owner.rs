@@ -32,7 +32,7 @@ pub fn adopt(slot: u8, name: &[u8; 24]) { #[cfg(feature = "wp3")] return;
 }
 
 /// The menu found apps in the slots of `present` (bits): the named files of a slot left empty go.
-pub fn sweep(present: u32, slots: u8) { #[cfg(feature = "wp3")] return;
+pub fn sweep(present: u128, slots: u8) { #[cfg(feature = "wp3")] return;
     let mut f: fs::File = [0; 0x2C];
     let mut gone = 0u32;
     for slot in 0..slots {

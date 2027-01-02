@@ -368,9 +368,11 @@ pub fn file(cmd: wp2_core::lvcmd::FileCmd, batch: (*mut u8, usize)) -> i32 {
     path[..dir.len()].copy_from_slice(dir);
     let mut n = dir.len();
     path[n] = b'/';
-    path[n + 1] = wp2_core::layout::slot_name(slot);
-    path[n + 2] = b'_';
-    n += 3;
+    let slot_name = wp2_core::layout::slot_name(slot);
+    path[n + 1..n + 1 + slot_name.len()].copy_from_slice(slot_name);
+    n += 1 + slot_name.len();
+    path[n] = b'_';
+    n += 1;
     path[n..n + name.len()].copy_from_slice(name);
     if matches!(cmd, FileCmd::Emoji { .. }) {
         let font = b"/NAND:C/emoji28.font\0"; // the stock's own, read in place

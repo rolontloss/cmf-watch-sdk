@@ -17,7 +17,8 @@ from wp2apps import cli, install, package, paths
 RUNNING = harness.STUB_RAM + 6
 LOADER_ELF = paths.ROOT / "fw" / "target" / "thumbv7em-none-eabi" / "release" / "wp2-loader"
 ROWS = 24
-ICONS_OFF = 4 + ROWS * 4 + 32 + 4 + 4  # menu.rs `Ui` (repr(C)): cont, names, font, font_open (padded), bar, icons
+POOL, POOL_ROW = 7, 9 * 4  # menu.rs POOL, and `Pool` (repr(C)): 8 objects and the row index
+ICON_AT_OFF = 4 + POOL * POOL_ROW + 32 + 4 + 4  # menu.rs `Ui` (repr(C)): cont, pool, font, font_open (padded), bar, icon_at
 HELLO = ROWS - 1
 
 
@@ -71,7 +72,8 @@ class Slots24Test(unittest.TestCase):
             report["res_free_menu_open"] = harness.u32(emu, harness.HEAP + 8)
             report["res_min_free_ever"] = harness.u32(emu, harness.HEAP + 0xC)
             block = harness.u32(emu, harness.STUB_RAM + harness.LOADER_BLOCK_OFF)
-            icons = struct.unpack(f"<{ROWS}I", emu.peek(block + harness.symbol(LOADER_ELF, "lv::UI") + ICONS_OFF, 4 * ROWS))
+            # where each row's icon is in its package: the list reads the pixels only for the rows on the screen
+            icons = struct.unpack(f"<{ROWS}I", emu.peek(block + harness.symbol(LOADER_ELF, "lv::UI") + ICON_AT_OFF, 4 * ROWS))
             report["icons"] = sum(map(bool, icons))
             (emu.run / "slots24.json").write_text(json.dumps(report, indent=2))
             self.assertEqual(report["icons"], HELLO, "every lab row has its icon (hello has none)")

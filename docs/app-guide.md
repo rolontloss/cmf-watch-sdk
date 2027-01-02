@@ -237,7 +237,7 @@ uv run --locked wp2apps install target/<name>.wp2app --address <UUID>
   (every store app: 0.1.0 is 1000) isn't shown, the name takes its place. Rows come in the order the phone set, then the other
   apps in slot order (`docs/app-order.md`). 16 slots from stub 8, 8 before it (`docs/abi-1.4.md`, "16 app
   slots"); 24 on a Watch 3 Pro from stub 26 and on a Watch Pro 2 from stub 29 ("24 app slots on the Watch 3 Pro",
-  "… on the Watch Pro 2"). If `main` returns a non-zero code, the row shows `Error <code>` for 2 s (`fw/wp2-loader/src/main.rs`, `fail`).
+  "… on the Watch Pro 2"); 128 on a Watch 3 Pro from stub 71 ("128 app slots on the Watch 3 Pro"). If `main` returns a non-zero code, the row shows `Error <code>` for 2 s (`fw/wp2-loader/src/main.rs`, `fail`).
 - Remove on the watch: a long press on the app's row asks "Delete" / "Cancel" with its name; Delete removes the
   package and its data (as `wp2apps remove`) and the list is built again (loader of 2026-11-14,
   `tests/test_menu_delete_e2e.py`).
@@ -605,13 +605,28 @@ if rc == -22 {
 - Example: `widget-columns`; `tests/test_widget_templates_e2e.py`. The phone can push the same card
   (`wp2apps widget set`, `docs/widget-push.md`).
 
+#### Code card (stub 72)
+
+From stub 72 the tile can be a `code` card: the app's own two colors, a square code (a version 1 QR) on white
+paper, a title and three lines. Build the record yourself and hand it to `api.widget_v2` (`docs/widget-push.md`
+has the bytes; `-22` means this watch can't, so fall back to `widget_columns` or `widget`).
+
 ### Page (next to the watch face)
 
 An app can also be a whole page of its own next to the watch face, a swipe away from it, instead of the menu.
 
 - Declare it: `cmf_wp2_app::app_features!(cmf_wp2_app::WIDGET | cmf_wp2_app::PAGE);` (any mix of the two). Then a long
-  press on its row in Apps → "Add page" puts it first left of the face ("Remove page" takes it away). One app at a
-  time: adding another app's page replaces it (the loader runs one app).
+  press on its row in Apps → "Add page" puts it next to the face ("Remove page" takes it away). Before stub 69, and on
+  the Watch Pro 2, one app at a time: adding another app's page replaces it (the loader runs one app).
+- Several pages (Watch 3 Pro, stub 69 with loader 13): "Add page" on another app keeps the pages already there and
+  puts the new one farthest from the face, after the others. The phone sets the order (`wp2apps cards pages 3 1 7`,
+  nearest the face first, or FMC Companion's Pages screen). Only the page in view runs
+  its app: a swipe to another page stops the one before and starts the new one, so memory stays at one app. The app
+  takes about half a second to start, so the stub keeps the last frame of up to three pages (while 1.5 MiB of the heap
+  stays free) and a page slides in showing it; the app then draws over it. A page that has not run yet is black until
+  its app draws. On stub 69 the pages are entries of the card list, which holds 8 in all with the widget cards and
+  the stock screens. From stub 70 (loader 14) the stub keeps them apart: a page per app, up to 24, next to all 8
+  (`docs/recon.md`, "Page list").
 - The page is the stub view `0xF8 + slot`; from the host `wp2apps cards set view:0xF9 …` for slot 1. On a Watch 3 Pro
   it is `0x151 + slot`, and the pager shows the card list from its last entry: the page is the last entry there, and
   a new app widget card goes before it, so from the face it is the page, the app widgets, then the stock cards.

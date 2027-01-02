@@ -16,6 +16,7 @@ pub mod fx;
 #[cfg(any(target_os = "none", test))]
 pub mod fs;
 pub mod gfx;
+pub mod goal;
 pub mod gps;
 pub mod heart;
 pub mod hidden;
@@ -23,11 +24,13 @@ pub mod heap;
 pub mod memory;
 pub mod motion;
 pub mod notes;
+pub mod notice;
 pub mod layout;
 pub mod lvcmd;
 pub mod model;
 pub mod ongoing;
 pub mod order;
+pub mod pagelist;
 #[cfg(target_os = "none")]
 pub mod load;
 pub mod pkg;

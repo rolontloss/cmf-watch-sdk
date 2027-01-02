@@ -1,5 +1,5 @@
 use crate::chan::MSG_MAX;
-use crate::layout::{LOADER_SLOT, PPG_SLOT, SHELL_SLOT, STUB_SLOT, VOLUME_SLOT, WASM_SLOT};
+use crate::layout::{ICON_SLOT, LOADER_SLOT, PPG_SLOT, SHELL_SLOT, STUB_SLOT, VOLUME_SLOT, WASM_SLOT};
 
 pub const MAX_DATA: usize = 128;
 pub const INFO: u16 = 0x90A0;
@@ -15,6 +15,18 @@ pub const ANY_SLOT: u8 = 0xFF;
 pub const PING: u16 = 0x90A7;
 // stub 8, host -> stub: an app's widget record or start blob while it does not run (docs/widget-push.md)
 pub const PUSH: u16 = 0x90A8;
+// stub 67, host -> stub: [index]; reply [status, count, length, app id] (notice::seen_reply). 0x90A9 is the Watch 3
+// Pro's DATA
+pub const SEEN: u16 = 0x90AA;
+// stub 69 (Watch 3 Pro): INFO [slot, INFO_FEATURES] answers the header and then the package's 8-byte declarations
+// record (`pkg::FEATURES`, zeros without one), so a host sees which apps have a widget or a page. An older stub, and the
+// Watch Pro 2's, answer BadRequest
+pub const INFO_FEATURES: u8 = 1;
+// stub 70 (Watch 3 Pro), host -> stub: the app pages next to the face (pagelist.rs). [PAGES_GET] reads them, [PAGES_SET,
+// n, n slots] sets them, nearest the face first; both answer [status, n, n slots]. An older stub answers BadRequest
+pub const PAGES: u16 = 0x90AB;
+pub const PAGES_GET: u8 = 0;
+pub const PAGES_SET: u8 = 1;
 pub const PUSH_WIDGET: u8 = 0;
 pub const PUSH_BLOB: u8 = 1;
 // one write per slot and kind per minute: each one is a NAND write
@@ -49,6 +61,10 @@ pub enum Request<'a> {
     Ping,
     Push { slot: u8, kind: u8, data: &'a [u8] },
     Volume,
+    Seen(u8),
+    Features(u8),
+    /// None = get, else the slots to set (each < slots, no repeats)
+    Pages(Option<&'a [u8]>),
     Ppg(PpgOp),
 }
 
@@ -86,6 +102,11 @@ pub const MAX_WINDOW: u8 = 32;
 
 fn slot(raw: u8, slots: u8) -> Result<u8, Status> {
     if raw < slots || raw == LOADER_SLOT { Ok(raw) } else { Err(Status::BadRequest) }
+}
+
+// stub 67: BEGIN and DELETE also take the notification icon pack's slot; INFO does not (it has no package header)
+fn install_slot(raw: u8, slots: u8) -> Result<u8, Status> {
+    if raw == ICON_SLOT { Ok(raw) } else { slot(raw, slots) }
 }
 
 fn word(raw: &[u8], off: usize) -> u32 {
@@ -130,12 +151,23 @@ pub fn parse(c2: u16, payload: &[u8], slots: u8) -> Result<Request<'_>, Status> 
         (BEGIN, 9) if figos_slot(payload[0], false) => Ok(Request::Begin { slot: payload[0], size: word(payload, 1), crc: word(payload, 5) }),
         (DELETE, 1) if figos_slot(payload[0], false) => Ok(Request::Delete(payload[0])),
         (INFO, 1) => Ok(Request::Info(slot(payload[0], slots)?)),
-        (BEGIN, 9) => Ok(Request::Begin { slot: slot(payload[0], slots)?, size: word(payload, 1), crc: word(payload, 5) }),
+        (INFO, 2) if payload[1] == INFO_FEATURES && payload[0] < slots => Ok(Request::Features(payload[0])),
+        (BEGIN, 9) => Ok(Request::Begin { slot: install_slot(payload[0], slots)?, size: word(payload, 1), crc: word(payload, 5) }),
         (DATA, 5..=0x84) => Ok(Request::Data { offset: word(payload, 0), bytes: &payload[4..] }),
         // the stock decrypt helper returns NULL for an empty plaintext, so END carries one dummy byte
         (END, 1) => Ok(Request::End),
-        (DELETE, 1) => Ok(Request::Delete(slot(payload[0], slots)?)),
+        (DELETE, 1) => Ok(Request::Delete(install_slot(payload[0], slots)?)),
         (PING, 1) => Ok(Request::Ping),
+        (SEEN, 1) => Ok(Request::Seen(payload[0])),
+        (PAGES, 1) if payload[0] == PAGES_GET => Ok(Request::Pages(None)),
+        (PAGES, n) if n >= 2 && payload[0] == PAGES_SET && usize::from(payload[1]) == n - 2 => {
+            let set = &payload[2..];
+            let repeat = set.iter().enumerate().any(|(i, s)| set[..i].contains(s));
+            if set.len() > crate::pagelist::MAX || repeat || set.iter().any(|&s| s >= slots) {
+                return Err(Status::BadRequest);
+            }
+            Ok(Request::Pages(Some(set)))
+        }
         // empty data removes the record; a widget record is the whole file: v1 (64 B) or, stub 10, a well-formed v2
         // (up to 128 B; an icon the package lacks is left out when the card is drawn); a blob up to MSG_MAX
         (PUSH, n) if n >= 2 && payload[0] < slots => match (payload[1], n - 2) {
@@ -181,6 +213,24 @@ mod tests {
         // the reserved slots keep their meaning whatever the count
         assert_eq!(super::parse(INFO, &[STUB_SLOT], 24), Ok(Request::StubVersion));
         assert_eq!(super::parse(DELETE, &[LOADER_SLOT], 24), Ok(Request::Delete(LOADER_SLOT)));
+        assert_eq!(super::parse(DELETE, &[ICON_SLOT], 24), Ok(Request::Delete(ICON_SLOT)));
+        assert_eq!(super::parse(INFO, &[ICON_SLOT], 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(SEEN, &[3], 24), Ok(Request::Seen(3)));
+        assert_eq!(super::parse(SEEN, &[], 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(INFO, &[23, INFO_FEATURES], 24), Ok(Request::Features(23)));
+        assert_eq!(super::parse(INFO, &[24, INFO_FEATURES], 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(INFO, &[LOADER_SLOT, INFO_FEATURES], 24), Err(Status::BadRequest), "the loader declares nothing");
+        assert_eq!(super::parse(INFO, &[3, 2], 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(PAGES, &[PAGES_GET], 24), Ok(Request::Pages(None)));
+        assert_eq!(super::parse(PAGES, &[PAGES_SET, 0], 24), Ok(Request::Pages(Some(&[]))));
+        assert_eq!(super::parse(PAGES, &[PAGES_SET, 3, 4, 0, 23], 24), Ok(Request::Pages(Some(&[4, 0, 23]))));
+        assert_eq!(super::parse(PAGES, &[PAGES_SET, 2, 4, 24], 24), Err(Status::BadRequest), "no slot 24");
+        assert_eq!(super::parse(PAGES, &[PAGES_SET, 2, 4, 4], 24), Err(Status::BadRequest), "a repeat");
+        assert_eq!(super::parse(PAGES, &[PAGES_SET, 3, 4, 0], 24), Err(Status::BadRequest), "short");
+        assert_eq!(super::parse(PAGES, &[], 24), Err(Status::BadRequest));
+        assert_eq!(super::parse(PAGES, &[2], 24), Err(Status::BadRequest));
+        let all: [u8; 26] = core::array::from_fn(|i| if i == 0 { PAGES_SET } else if i == 1 { 24 } else { i as u8 - 2 });
+        assert!(matches!(super::parse(PAGES, &all, 24), Ok(Request::Pages(Some(s))) if s.len() == 24));
     }
 
     #[test]
@@ -211,7 +261,9 @@ mod tests {
             }
             assert_eq!(parse(INFO, &bad), Err(Status::BadRequest), "{at}: {v}");
         }
-        for bad in [&[PPG_SLOT][..], &[PPG_SLOT, 5], &[PPG_SLOT, 1, 0], &[0, 1]] {
+        // [slot, INFO_FEATURES] is an app's declarations (stub 69), not an op
+        assert_eq!(parse(INFO, &[0, INFO_FEATURES]), Ok(Request::Features(0)));
+        for bad in [&[PPG_SLOT][..], &[PPG_SLOT, 5], &[PPG_SLOT, 1, 0], &[0, 2]] {
             assert_eq!(parse(INFO, bad), Err(Status::BadRequest));
         }
     }

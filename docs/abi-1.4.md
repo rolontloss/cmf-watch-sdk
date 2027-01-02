@@ -478,6 +478,17 @@ can't be read back. So the stub answers its own release:
   set it. Order: any; with an older loader or stub the drag is the loader's own as before.
 - Stub 46 (no ABI bump, no header change): ongoing activities, the chip on the watch face ("Ongoing activity" below).
   `StubRam.ongoing` is its function for the loader (package version 8), 0 on the Watch 3 Pro.
+- Stub 66 (no ABI bump): on the Watch 3 Pro, stub header version 6 adds the crown
+  hook: a crown click back the other way right after a finger scroll is no longer lost (`docs/recon.md`, "Crown
+  reversal after a finger scroll"). Nothing for the loader to gate; the number tells the stubs apart. The Watch Pro 2
+  stub is unchanged.
+- Stub 68 (no ABI bump): face and accent together on the Watch 3 Pro (`docs/accent-color.md`, "Face and accent
+  together"). Stub header version 8 adds field 25, the face editor's color hook (FMC's stub only). `StubRam` and
+  `Wp3Ram` are unchanged. Ops 1 to 4 keep their records; op 2 and op 4 also set the face's color on a Watch 3 Pro, on
+  any stub. The Watch Pro 2 stub is unchanged.
+- Stub 72 (no ABI bump, no header change): the `code` widget record on both
+  watches (a card in the app's two colors with a square code and four lines, `docs/widget-push.md`). The loader takes
+  a `code` record only on stub 72 or later (`widget::first_stub`), `-22` before.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 
@@ -536,6 +547,32 @@ can't be read back. So the stub answers its own release:
 - **App order.** The Watch 3 Pro loader's `WP2ORDER` table has 24 fields followed by `ORDER_END` (`docs/app-order.md`).
 - **Order of updates.** The loader first (it runs on stub 25 with 16 slots), then the OTA (stub 26). Until the OTA the
   phone sees 16 slots. Downgrading the stub leaves `G.pkg`..`P.pkg` on NAND unseen: remove them first.
+
+## 128 app slots on the Watch 3 Pro (stub 71, loader 15, no ABI bump)
+
+- **Which stub takes which slots.** From stub 71 the Watch 3 Pro stub accepts app slots `0..127` (`Model::app_slots` =
+  `layout::SLOTS_MAX`); host rule (`install.slots`): stub `>= 71` on model 2 → 128, stub 26..70 → 24. The Watch Pro 2
+  stays at 24. `0xFD`, `0xFE`, `0xFF` keep their meaning.
+- **Files.** Slots `0..23` keep their one-character names; `24..127` are decimal: `24.pkg`, `99.dat`, `100.pkg`, `127_d_on`
+  (`layout::slot_name`). The longest path, `/NAND2:/wp2apps/127.pkg`, is 23 bytes and the NUL: it fits the 24-byte path buffers.
+- **Launch.** `StubRam.launch` holds slot + 1 only below `LAUNCH_STOCK` (`0x20`), i.e. for slots `0..30`. For slots
+  `31..127` the stub writes `LAUNCH_WIDE` (`0x3B`, with `LAUNCH_BACK` / `LAUNCH_SHEET` as before) and slot + 1 in
+  `Wp3Ram::launch_app` (`StubRam::launch_app`); the loader resolves it with `StubRam::launch_want`. An older loader
+  sees `0x3B` as no app and shows its menu.
+- **`PUSH` clocks.** Slots `24..127` keep their two timestamps in a RES block the stub takes at the first `PUSH` of such
+  a slot (`Wp3Ram::push_top`, `layout::PUSH_TOP_BYTES`); `StubRam` is full and does not change. No slot count is bound
+  by the `0x200` bytes after `StubRam` any more.
+- **Pages.** View `0x151 + slot`, now `0x151..0x1D0` (`wp2apps firmware` adds 129 entries: the menu and 128 pages; the stock views end at `0x117`, msgbox and wake ids at `0x146`). The page
+  list file still holds 24 pages; any slot may be one of them.
+- **Masks.** The loader's slot masks (listed, present, the named-file sweep) are `u128`, which is what bounds the count at 128. The hidden-apps mask stays the
+  Watch Pro 2's 24 slots; the Watch 3 Pro hides no apps.
+- **App order.** The Watch 3 Pro loader's table has 128 fields and `ORDEREND`; the stub still reads a 24-field table
+  (`docs/app-order.md`). The stub keeps its installed-apps table and the order in RES blocks, not on the UI stack.
+- **Memory.** The stock list and the loader's Apps menu each keep a few row objects (8 and 7) and move them as the
+  list scrolls, with icons read for the rows in view only: a row object per app filled the LVGL heap at 128. The budget
+  and the emulator proof are in docs/recon.md, "Watch 3 Pro (1.0.1.77): 128 app slots".
+- **Order of updates.** Loader 15 first (on stub 70 it lists 24 and reads the old launch codes), then the OTA (stub 71).
+  Downgrading the stub leaves `24.pkg`..`127.pkg` unseen: remove them first.
 
 ## 24 app slots on the Watch Pro 2 (stub 29, no ABI bump)
 
@@ -1030,3 +1067,52 @@ A standalone `lv_submit` record `[0x27, 0, 0, 0]` reads the current preference. 
 -95 for an unavailable or unknown preference. It cannot be combined with drawing records. The SDK maps
 all other responses to `None`. The time structure and the API table are unchanged.
 See [Native hour format](hour-format.md) for examples and compatibility.
+
+## Several pages and declarations over INFO (stub 69, loader 13, no ABI bump)
+
+Watch 3 Pro only; the Watch Pro 2 stub is unchanged.
+
+- **Pages.** Each app page is a card `View(0x151 + slot)` in the card list (`Cards` above, stock command `0x906D`). The
+  pager shows the list from its last entry, so the last page in the list is the one next to the face. A host sets the
+  order by writing the list with the pages last, nearest the face at the end (`wp2apps.cards.with_pages`). The watch
+  relays out the face's neighbours on its next swipe, so no reboot is needed.
+- **One app at a time.** The loader stays one instance. The stub hands it to the page that gets `FOCUS` (a `PRELOAD`,
+  then the usual `LAYOUT`); the page that had it stops its app. Before its `DELETE` the stub keeps that page's last
+  frame (a RES block, at most 3, while 1.5 MiB stays free) and writes it into the page view's surface buffer, so the
+  page slides in with it; the loader copies it into its framebuffer at the page's `LAYOUT` and frees it.
+- **Loader 13 on an older stub** keeps the one-page behaviour (`Add page` replaces): it reads the stub version
+  (`StubRam.version >= 69`) before it keeps several.
+- **Declarations over INFO.** `INFO` (`0x90A0`) with two bytes `[slot, 1]` answers `status ‖ header (64) ‖ record (8)`:
+  the app's `"WP2F"` record from `.wp2info` (zeros when the package has none). An empty slot answers the status alone.
+  Older stubs and the Watch Pro 2 stub answer `BadRequest` (1), so a host tries it only from stub 69 on a Watch 3 Pro.
+  `wp2apps.install.declared(session, slot)` reads it.
+- **Wp3Ram** (`layout::Wp3Ram`, StubRam + `0xE00` = `0x3871FAC0` on the Watch 3 Pro) gets
+  `page_focus_at` (+0x20, ms at the page's `FOCUS`), `page_frame_at` (+0x24, ms at the app's first frame there,
+  bit 0 set; their difference is the app's start time), `page_fb` (+0x28, the loader's framebuffer, 0 when none),
+  `page_drawn` (+0x2C, set once a page app drew), `page_snap` (+0x30, 3 blocks, newest first) and `page_snap_slot`
+  (+0x3C, their slots). StubRam itself is unchanged. A kept block is one 466 x 466 RGB565 frame.
+
+## The page list (stub 70, loader 14, stub header v9, no ABI bump)
+
+Watch 3 Pro only; the Watch Pro 2 stub answers `PAGES` with `BadRequest` (1).
+
+- **Where the pages live.** The stub keeps them in a list of its own, a page per app slot at most (24), nearest the
+  face first: `Wp3Ram.pages` (+0x40, `n u8` then 24 slots), read at first use from `/NAND:/wp2apps/pages` (1 + 24
+  bytes) and written there on each change (`wp2_core::pagelist`). The stock card list (property `0x32`, 8 entries)
+  holds no pages any more, so the stock firmware, `back` and `0x906D` see the watch's own screens and the widget cards
+  only, and the pages take none of its 8.
+- **How they show.** Header field 26 (`card_ids`, FMC's stub header version 9) replaces both pager builders' call to the stock `CardList`
+  (`0x100949DC`, called at `0x10044D20` and `0x10044F76`). Each of the two view-group records gets a RES block of the
+  stub's (`Wp3Ram.pager_ids`, +0x5C) with 33 ids (the face, the stock's 8, 24 pages) and 33 view flags; the stock
+  fills its part, then the pages follow, farthest first, so the first one sits next to the face. The flags matter: the
+  stock's per-index flags array (`0x1023AA0E`) has 9 bytes, and the bytes after it are a version string whose `*`
+  sets the floating bit, so a 10th entry and on would not open.
+- **Older stubs' pages.** Pages that stub 69 left in the stock list still show (once). The first change to the list
+  moves them into the stub's list and takes them out of the stock list.
+- **`PAGES` (`0x90AB`).** `[0]` reads; `[1, n, slots…]` sets the whole list (n ≤ 24, no repeats, each slot < 24),
+  refused with `BadRequest` otherwise. Both reply `status ‖ n ‖ slots…`, the pages the watch shows now, nearest the
+  face first, including any an older stub left in the stock list. `wp2apps.cards.stub_pages(session, slots=None)`;
+  `wp2apps cards pages` uses it from stub 70.
+- **Loader 14** uses the stub's list for the long-press sheet's Page row, its "Add page" and app deletion when the stub
+  is 70 or later (`layout::STUB_WP3_PAGE_LIST`), and the card list before that.
+- **Wp3Ram** also gets `pages_loaded` (+0x59).

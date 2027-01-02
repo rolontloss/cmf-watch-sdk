@@ -151,6 +151,11 @@ pub fn runs_on(image: &[u8], model_id: u32) -> bool {
     m == 0 || (m >> (model_id - 1)) & 1 != 0
 }
 
+/// Where the declarations record stands in the image, from the image's first 16 bytes: after the icon, else at 0.
+pub fn features_at(desc: &[u8; ICON_DESC], image_size: u32) -> usize {
+    if icon_ok(desc, image_size) { ICON_DESC + ICON_BYTES as usize } else { 0 }
+}
+
 pub fn icon_ok(desc: &[u8; ICON_DESC], image_size: u32) -> bool {
     let half = |off: usize| u16::from_le_bytes([desc[off], desc[off + 1]]) as u32;
     &desc[..4] == b"WP2I"

@@ -1,7 +1,7 @@
 use wp2_core::pkg::{check_slot, parse_header, HEADER_SIZE};
 
-// a row per app slot of this loader's model (`Model::app_slots`: 24); a stub before 21 fills
-// only the first 16 (`StubRam::slots`)
+// a row per app slot of this loader's model (`Model::app_slots`: 24 on the Watch Pro 2, 128 on the Watch 3 Pro); an
+// older stub fills only the first 24, 16 or 8 (`StubRam::slots`)
 pub const ROWS: usize = if cfg!(feature = "wp3") { wp2_core::model::WP3.app_slots } else { wp2_core::model::WP2.app_slots } as usize;
 
 // the most rows the list shows: "Hidden apps" has installed and stock apps
@@ -24,6 +24,10 @@ const STOCK_SLOT: u8 = wp2_core::layout::LAUNCH_STOCK - 1;
 
 impl Entry {
     pub fn stock_row(&self) -> Option<u8> {
+        // the Watch 3 Pro lists no stock apps, and its app slots go past STOCK_SLOT (stub 71)
+        if cfg!(feature = "wp3") {
+            return None;
+        }
         self.slot.checked_sub(STOCK_SLOT).filter(|&i| i < wp2_core::hidden::ROWS)
     }
 
@@ -81,14 +85,17 @@ pub fn rank(e: &Entry, order: &Order) -> (usize, u8) {
     (wp2_core::order::place(&e.name, order), e.slot)
 }
 
-// Entries are packed from index 0 in the phone's order; row i shows entries[i].
+// Entries are packed from index 0 of `out` in the phone's order; row i shows out[i], the rest is None. Filled in place:
+// the table is 128 rows on the Watch 3 Pro, too big for a copy on the UI stack.
 // `only`: a bit per slot whose app is listed.
 #[cfg(target_os = "none")]
-pub fn scan(only: u32) -> [Option<Entry>; LIST] {
+pub fn scan(only: u128, out: &mut [Option<Entry>; LIST]) {
     use crate::plat::fs; use wp2_core::layout::slot_path;
-    let mut found: [(Option<Entry>, *mut u8); ROWS] = [(None, core::ptr::null_mut()); ROWS];
+    // the rows and where their icons are, sorted together in place; a row reads its icon when the list shows it
+    out.fill(None);
+    let mut icons = [0u32; ROWS];
     let mut n = 0;
-    let mut present = 0u32;
+    let mut present = 0u128;
     let mut file: fs::File = [0; 0x2C];
     // a stub before 8 takes slots 0..7 only: 8.pkg..F.pkg left by a newer stub are not its apps (nor G.pkg.. before 22)
     let slots = crate::plat::stub_ram().slots(crate::plat::HEAP_MODEL);
@@ -98,7 +105,7 @@ pub fn scan(only: u32) -> [Option<Entry>; LIST] {
         }
         // a package that opens is an app, even one this loader can't list (a newer abi_minor, a read error): its
         // named files stay
-        present |= 1 << slot;
+        present |= 1u128 << slot;
         if only >> slot & 1 == 0 {
             fs::close(&mut file);
             continue;
@@ -109,17 +116,19 @@ pub fn scan(only: u32) -> [Option<Entry>; LIST] {
             crate::owner::adopt(slot, &e.name);
             let mut desc = [0u8; wp2_core::pkg::ICON_DESC];
             if fs::read_exact(&mut file, &mut desc) {
-                let icon = lv::read_icon(&mut file, &desc, e.size);
+                let icon = lv::icon_offset(&desc, e.size);
                 let mut f = [0u8; wp2_core::pkg::FEATURES];
                 // the declarations follow the icon, or stand at offset 0 without one
-                e.features = if !icon.is_null() {
-                    if fs::read_exact(&mut file, &mut f) { wp2_core::pkg::features(&f) } else { 0 }
-                } else {
-                    wp2_core::pkg::features(&desc)
+                e.features = match icon {
+                    Some(at) => {
+                        let ok = fs::seek(&mut file, at + wp2_core::pkg::ICON_BYTES) >= 0 && fs::read_exact(&mut file, &mut f);
+                        if ok { wp2_core::pkg::features(&f) } else { 0 }
+                    }
+                    None => wp2_core::pkg::features(&desc),
                 };
-                found[n].1 = icon;
+                icons[n] = icon.unwrap_or(0);
             }
-            found[n].0 = Some(e);
+            out[n] = Some(e);
             n += 1;
         }
         fs::close(&mut file);
@@ -130,17 +139,15 @@ pub fn scan(only: u32) -> [Option<Entry>; LIST] {
     // ponytail: insertion sort, core's sort costs ~7 KiB of the loader region
     for i in 1..n {
         let mut j = i;
-        while j > 0 && found[j].0.map(|e| rank(&e, order)) < found[j - 1].0.map(|e| rank(&e, order)) {
-            found.swap(j, j - 1);
+        while j > 0 && out[j].map(|e: Entry| rank(&e, order)) < out[j - 1].map(|e: Entry| rank(&e, order)) {
+            out.swap(j, j - 1);
+            icons.swap(j, j - 1);
             j -= 1;
         }
     }
-    let mut out = [None; LIST];
-    for (row, &(e, icon)) in found.iter().enumerate() {
-        out[row] = e;
-        lv::set_icon(row, e.map_or(255, |e| e.slot), icon);
+    for (row, &at) in icons.iter().enumerate() {
+        lv::set_icon(row, out[row].map_or(255, |e| e.slot), core::ptr::null_mut(), at);
     }
-    out
 }
 
 /// Exit code of an app stopped by a CPU fault (crash.rs).
@@ -246,6 +253,19 @@ pub const VER_W: i32 = 64;
 const PLUS: i32 = 26;
 pub const NAME_W: i32 = COL_W - TEXT_X - PAD_R - VER_W - 8;
 pub const PAD_BOTTOM: i32 = 466 - TITLE_Y - ROW_H;
+
+// The list draws its rows with POOL row objects that move as it scrolls: an object set per app took the Watch 3 Pro's
+// 128 KiB LVGL heap past its end at 128 apps (docs/recon.md, "Watch 3 Pro (1.0.1.77): 128 app slots"). Row i is
+// drawn by pool row i % POOL, so the rows of a window never share one.
+pub const POOL: usize = 7;
+
+/// The rows the pool draws with the list scrolled `y` px down: every row on the screen and one above it, so a crown
+/// step between two ticks shows no gap. `off` rows (the picker's) stand above the apps, `n` is the number of apps.
+pub fn window(y: i32, off: i32, n: usize) -> core::ops::Range<usize> {
+    // the first row whose bottom is below the screen's top, less one
+    let first = ((y - TOP - ROW_H).div_euclid(PITCH) - off).max(0) as usize;
+    first.min(n)..(first + POOL).min(n)
+}
 
 // The long-press sheet, Storage-style: the app's icon, name and size on top, then rows (glyph, title, grey state)
 // that scroll with the finger and the crown; SHEET_PAD lets the last row scroll up to the middle.
@@ -357,10 +377,13 @@ pub mod lv {
     #[repr(C)]
     struct Ui {
         cont: Obj,
-        names: [Obj; LIST],
+        pool: [Pool; POOL],
         font: [u32; 8],
         font_open: bool,
         bar: Obj,
+        // where a row's icon pixels start in its package (0: none); `icons` holds them while the row is on the screen,
+        // a stock app's (the Watch Pro 2's hidden apps) from `stock_apps` on
+        icon_at: [u32; LIST],
         icons: [*mut u8; LIST],
         slots: [u8; LIST],
         thumbs: [*mut u8; LIST],
@@ -374,7 +397,44 @@ pub mod lv {
         // the sheet's second font (states, size), open while the sheet is
         small: [u32; 8],
         small_open: bool,
+        // what the pool draws (build): the menu's entries, the picker's rows above them, the number of apps
+        entries: *const [Option<Entry>; LIST],
+        off: i32,
+        n: usize,
+        hidden: bool,
+        pick: Option<Option<u8>>,
+        lh: i32,
+        // a row's name replaced by `set_row_text` (a launch error) until it is set back
+        note: (usize, Text),
     }
+
+    // one row object of the list and its children, drawing row `index` (usize::MAX: none yet)
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Pool {
+        row: Obj,
+        img: Obj,
+        disc: Obj,
+        letter: Obj,
+        name: Obj,
+        ver: Obj,
+        plus: [Obj; 2],
+        index: usize,
+    }
+
+    const NO_POOL: Pool = Pool {
+        row: null_mut(),
+        img: null_mut(),
+        disc: null_mut(),
+        letter: null_mut(),
+        name: null_mut(),
+        ver: null_mut(),
+        plus: [null_mut(); 2],
+        index: usize::MAX,
+    };
+
+    // CLICKED / LONG_PRESSED user data of a pool row: this | its pool index (`row_of` gives the row it draws)
+    const POOL_TAG: usize = 1 << 16;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -388,10 +448,11 @@ pub mod lv {
 
     static mut UI: Ui = Ui {
         cont: null_mut(),
-        names: [null_mut(); LIST],
+        pool: [NO_POOL; POOL],
         font: [0; 8],
         font_open: false,
         bar: null_mut(),
+        icon_at: [0; LIST],
         icons: [null_mut(); LIST],
         slots: [255; LIST],
         thumbs: [null_mut(); LIST],
@@ -402,18 +463,64 @@ pub mod lv {
         confirm_bar: null_mut(),
         small: [0; 8],
         small_open: false,
+        entries: null(),
+        off: 0,
+        n: 0,
+        hidden: false,
+        pick: None,
+        lh: 0,
+        note: (usize::MAX, [0; 50]),
     };
 
     fn ui() -> &'static mut Ui {
         unsafe { &mut *addr_of_mut!(UI) }
     }
 
-    // `desc` = image bytes 0..16, the file is positioned after them. Any failure gives NULL: the row shows the letter.
-    pub fn read_icon(file: &mut fs::File, desc: &[u8; ICON_DESC], image_size: u32) -> *mut u8 {
-        if !icon_ok(desc, image_size) {
-            return null_mut();
+    // Row `i`'s icon block, read from its package the first time; NULL without one (the row shows the letter), without
+    // memory or when the read fails. Sets the row's descriptor.
+    fn icon(i: usize) -> *mut u8 {
+        let u = ui();
+        if u.icons[i].is_null() && u.icon_at[i] != 0 {
+            let mut file: fs::File = [0; 0x2C];
+            if fs::open(&mut file, &wp2_core::layout::slot_path(u.slots[i], false), fs::READ) >= 0 {
+                if fs::seek(&mut file, u.icon_at[i]) >= 0 {
+                    u.icons[i] = icon_block(|px| fs::read_exact(&mut file, px));
+                }
+                fs::close(&mut file);
+            }
         }
-        icon_block(|px| fs::read_exact(file, px))
+        let block = u.icons[i];
+        if !block.is_null() {
+            u.dsc[i] = ImgDsc { header: CF_TRUE_COLOR_ALPHA | ICON_SIDE << 10 | ICON_SIDE << 21, size: ICON_BYTES,
+                                data: unsafe { block.add(HEAD) } };
+        }
+        block
+    }
+
+    // a package's icon leaves memory with its row; a stock app's stays (it is in no file)
+    fn release(i: usize) {
+        let u = ui();
+        if u.icon_at[i] != 0 {
+            unsafe { heap::free(RES, core::mem::replace(&mut u.icons[i], null_mut())) };
+            u.dsc[i] = NO_DSC;
+        }
+    }
+
+    fn on_screen(i: usize) -> bool {
+        ui().pool[i % POOL].index == i
+    }
+
+    // the icons read for an app or the sheet, of rows the pool does not draw
+    fn trim() {
+        for i in (0..LIST).filter(|&i| !on_screen(i)) {
+            release(i);
+        }
+    }
+
+    /// The pixels of an icon at `offset` in a package with this header and image: `offset` + ICON_BYTES is where the
+    /// declarations start. None when the package has no icon (its declarations stand at the descriptor's place).
+    pub fn icon_offset(desc: &[u8; ICON_DESC], image_size: u32) -> Option<u32> {
+        icon_ok(desc, image_size).then_some((HEADER_SIZE + ICON_DESC) as u32)
     }
 
     // an icon's block, its pixels by `fill`; NULL without memory or when `fill` fails
@@ -471,19 +578,24 @@ pub mod lv {
             let mut first = [0; 24];
             first.copy_from_slice(&text[..24]);
             out[row] = Some(Entry { slot, name: first, len: 24, version: u32::MAX, size: 0, features: 0 });
-            set_icon(row, slot, icon);
+            set_icon(row, slot, icon, 0);
         }
         if open {
             stock!(SCENE_CLOSE, fn(*mut u32))(scene.as_mut_ptr());
         }
     }
 
-    pub fn set_icon(row: usize, slot: u8, block: *mut u8) {
+    /// Row `row` is `slot`'s: its icon is `block` (a stock app's, kept) or at `at` in its package (read while the row
+    /// is on the screen), or neither.
+    pub fn set_icon(row: usize, slot: u8, block: *mut u8, at: u32) {
         let u = ui();
         unsafe { heap::free(RES, u.thumbs[row]) };
-        (u.thumbs[row], u.thumb_dsc[row], u.slots[row]) = (null_mut(), NO_DSC, slot);
+        (u.thumbs[row], u.thumb_dsc[row], u.slots[row], u.icon_at[row]) = (null_mut(), NO_DSC, slot, at);
         let old = core::mem::replace(&mut u.icons[row], block);
         unsafe { heap::free(RES, old) };
+        if !block.is_null() {
+            icon(row);
+        }
     }
 
     /// UI thread, app batch (`Batch::installed_app_icon`). The 96px icon is the menu's own descriptor (set in
@@ -494,16 +606,25 @@ pub mod lv {
         const TOTAL: u32 = HEAD as u32 + BYTES;
         let u = ui();
         style(obj, LV_STYLE_BG_IMG_SRC, 0, 0);
-        let Some(i) = (0..LIST).find(|&i| u.slots[i] == slot && !u.icons[i].is_null()) else {
+        let Some(i) = (0..LIST).find(|&i| u.slots[i] == slot && (u.icon_at[i] != 0 || !u.icons[i].is_null())) else {
             return Ok(());
         };
         if side == ICON_SIDE as u8 {
-            style(obj, LV_STYLE_BG_IMG_SRC, &u.dsc[i] as *const ImgDsc as u32, 0);
+            // read for this; `clear_app_icons` lets it go with the app's objects
+            if !icon(i).is_null() {
+                style(obj, LV_STYLE_BG_IMG_SRC, &u.dsc[i] as *const ImgDsc as u32, 0);
+            }
             return Ok(());
         }
         if u.thumbs[i].is_null() {
+            if icon(i).is_null() {
+                return Ok(());
+            }
             let block = heap::alloc(RES, TOTAL, 0x40);
             if block.is_null() {
+                if !on_screen(i) {
+                    release(i);
+                }
                 return Ok(());
             }
             let (src, px) = unsafe { (u.icons[i].add(HEAD), block.add(HEAD)) };
@@ -515,19 +636,23 @@ pub mod lv {
                     unsafe { core::ptr::copy_nonoverlapping(src.add(from), px.add((y * SIDE as usize + x) * 3), 3) };
                 }
             }
-            // same block header as read_icon
+            // same block header as icon_block
             let head = unsafe { core::slice::from_raw_parts_mut(block as *mut u32, HEAD / 4) };
             head.fill(0);
             (head[2], head[4], head[5], head[6], head[8]) = (TOTAL, SIDE, SIDE, 3, px as u32);
             sync_psram(block, TOTAL);
             u.thumbs[i] = block;
             u.thumb_dsc[i] = ImgDsc { header: CF_TRUE_COLOR_ALPHA | SIDE << 10 | SIDE << 21, size: BYTES, data: px };
+            // the 96 px source goes again unless the list shows it: an app may ask for every app's thumbnail
+            if !on_screen(i) {
+                release(i);
+            }
         }
         style(obj, LV_STYLE_BG_IMG_SRC, &u.thumb_dsc[i] as *const ImgDsc as u32, 0);
         Ok(())
     }
 
-    /// UI thread, after app LVGL objects have been deleted. Menu-native pixels remain intact.
+    /// UI thread, after app LVGL objects have been deleted. The icons of the rows on the screen stay.
     pub fn clear_app_icons() {
         let u = ui();
         for b in &mut u.thumbs {
@@ -535,6 +660,7 @@ pub mod lv {
             *b = null_mut();
         }
         u.thumb_dsc = [NO_DSC; LIST];
+        trim();
     }
 
     pub fn style(obj: Obj, prop: u32, value: u32, selector: u32) {
@@ -620,53 +746,101 @@ pub mod lv {
                 off += 1;
             }
         }
-        let mut rows = 0;
-        for (i, e) in entries.iter().flatten().enumerate() {
-            let row = panel(cont, COL_X, TOP + PITCH * (i as i32 + off), COL_W, ROW_H, ROW_BG);
-            style(row, LV_STYLE_RADIUS, RADIUS as u32, 0);
-            style(row, LV_STYLE_BG_COLOR, ROW_PRESSED, STATE_PRESSED);
-            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(row, click, CLICKED, i);
-            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(row, long, LONG_PRESSED, i);
-            let block = u.icons[i];
-            let icon = if block.is_null() {
-                let c = panel(row, ICON_X, ICON_X, ICON, ICON, LETTER_BG);
-                style(c, LV_STYLE_RADIUS, (ICON / 2) as u32, 0);
-                let letter = label(c, 0, (ICON - lh) / 2, ICON, lh, &initial(e));
-                style(letter, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
-                c
-            } else {
-                let px = unsafe { block.add(HEAD) };
-                u.dsc[i] = ImgDsc { header: CF_TRUE_COLOR_ALPHA | ICON_SIDE << 10 | ICON_SIDE << 21, size: ICON_BYTES, data: px };
-                let img = stock!(LV_IMG_CREATE, fn(Obj) -> Obj)(row);
-                stock!(LV_IMG_SET_SRC, fn(Obj, *const ImgDsc))(img, &u.dsc[i]);
-                stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(img, ICON_X, ICON_X);
-                img
-            };
-            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(icon, FLAG_CLICKABLE);
-            let shown = !hidden && version_fits(e.version);
-            let name_w = if shown { NAME_W } else if hidden { NAME_W + 8 + VER_W - PLUS - 12 } else { NAME_W + 8 + VER_W };
-            u.names[i] = label(row, TEXT_X, ty, name_w, lh, &name_text(e));
-            if hidden {
-                let (x, y) = (COL_W - PAD_R - PLUS, (ROW_H - PLUS) / 2);
-                bar(row, x, y + (PLUS - 4) / 2, PLUS, 4, accent, 2);
-                bar(row, x + (PLUS - 4) / 2, y, 4, PLUS, accent, 2);
-            }
-            if pick == Some(Some(e.slot)) {
-                style(u.names[i], LV_STYLE_TEXT_COLOR, accent, 0);
-            }
-            if shown {
-                let v = label(row, COL_W - PAD_R - VER_W, ty, VER_W, lh, &version_text(e.version));
-                style(v, LV_STYLE_TEXT_ALIGN, ALIGN_RIGHT, 0);
-                style(v, LV_STYLE_TEXT_COLOR, GREY, 0);
-            }
-            rows += 1;
-        }
-        if rows == 0 {
+        let n = entries.iter().flatten().count();
+        (u.entries, u.off, u.n, u.hidden, u.pick, u.lh) = (entries, off, n, hidden, pick, lh);
+        u.note.0 = usize::MAX;
+        if n == 0 {
             label(cont, COL_X + TEXT_X, TOP + PITCH * off + ty, NAME_W + 8 + VER_W, lh,
                   &text(if hidden { b"No hidden apps" } else { b"No apps" }));
+        } else {
+            // the list's height: where the last row would stand (the pool's rows move, this does not)
+            let end = panel(cont, COL_X, TOP + PITCH * (n as i32 - 1 + off), 1, ROW_H, BLACK);
+            style(end, LV_STYLE_BG_OPA, 0, 0);
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(end, FLAG_CLICKABLE);
+        }
+        for j in 0..POOL.min(n) {
+            let p = &mut u.pool[j];
+            p.row = panel(cont, COL_X, TOP, COL_W, ROW_H, ROW_BG);
+            style(p.row, LV_STYLE_RADIUS, RADIUS as u32, 0);
+            style(p.row, LV_STYLE_BG_COLOR, ROW_PRESSED, STATE_PRESSED);
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(p.row, FLAG_HIDDEN);
+            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(p.row, click, CLICKED, POOL_TAG | j);
+            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(p.row, long, LONG_PRESSED, POOL_TAG | j);
+            p.img = stock!(LV_IMG_CREATE, fn(Obj) -> Obj)(p.row);
+            stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(p.img, ICON_X, ICON_X);
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(p.img, FLAG_CLICKABLE);
+            p.disc = panel(p.row, ICON_X, ICON_X, ICON, ICON, LETTER_BG);
+            style(p.disc, LV_STYLE_RADIUS, (ICON / 2) as u32, 0);
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(p.disc, FLAG_CLICKABLE);
+            p.letter = label(p.disc, 0, (ICON - lh) / 2, ICON, lh, &text(b""));
+            style(p.letter, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+            p.name = label(p.row, TEXT_X, ty, NAME_W, lh, &text(b""));
+            p.ver = label(p.row, COL_W - PAD_R - VER_W, ty, VER_W, lh, &text(b""));
+            style(p.ver, LV_STYLE_TEXT_ALIGN, ALIGN_RIGHT, 0);
+            style(p.ver, LV_STYLE_TEXT_COLOR, GREY, 0);
+            if hidden {
+                let (x, y) = (COL_W - PAD_R - PLUS, (ROW_H - PLUS) / 2);
+                p.plus = [bar(p.row, x, y + (PLUS - 4) / 2, PLUS, 4, accent, 2), bar(p.row, x + (PLUS - 4) / 2, y, 4, PLUS, accent, 2)];
+            }
+            p.index = usize::MAX;
         }
         u.cont = cont;
         u.bar = scroll_bar(scr, cont);
+        scroll();
+    }
+
+    /// UI thread (the loader's tick, and `build`): the pool's rows to the rows the list shows now.
+    pub fn scroll() {
+        let u = ui();
+        if u.cont.is_null() || u.n == 0 {
+            return;
+        }
+        let y = stock!(LV_OBJ_GET_SCROLL_Y, fn(Obj) -> i32)(u.cont);
+        for i in super::window(y, u.off, u.n) {
+            bind(i);
+        }
+    }
+
+    // pool row i % POOL draws row i: its place, icon or letter, name (or the row's note) and version
+    fn bind(i: usize) {
+        let u = ui();
+        let j = i % POOL;
+        if u.pool[j].index == i {
+            return;
+        }
+        if u.pool[j].index < LIST {
+            release(u.pool[j].index);
+        }
+        u.pool[j].index = i;
+        let p = u.pool[j];
+        let Some(e) = (unsafe { &*u.entries })[i] else {
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(p.row, FLAG_HIDDEN);
+            return;
+        };
+        let ty = (ROW_H - u.lh) / 2;
+        stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(p.row, COL_X, TOP + PITCH * (i as i32 + u.off));
+        if icon(i).is_null() {
+            set_text(p.letter, &initial(&e));
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(p.img, FLAG_HIDDEN);
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(p.disc, FLAG_HIDDEN);
+        } else {
+            stock!(LV_IMG_SET_SRC, fn(Obj, *const ImgDsc))(p.img, &u.dsc[i]);
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(p.disc, FLAG_HIDDEN);
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(p.img, FLAG_HIDDEN);
+        }
+        let shown = !u.hidden && version_fits(e.version);
+        let name_w = if shown { NAME_W } else if u.hidden { NAME_W + 8 + VER_W - PLUS - 12 } else { NAME_W + 8 + VER_W };
+        place(p.name, TEXT_X, ty, name_w, u.lh);
+        set_text(p.name, &if u.note.0 == i { u.note.1 } else { name_text(&e) });
+        let accent = u32::from(crate::accent::effective().rgb);
+        style(p.name, LV_STYLE_TEXT_COLOR, if u.pick == Some(Some(e.slot)) { accent } else { WHITE }, 0);
+        if shown {
+            set_text(p.ver, &version_text(e.version));
+            stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(p.ver, FLAG_HIDDEN);
+        } else {
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(p.ver, FLAG_HIDDEN);
+        }
+        stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(p.row, FLAG_HIDDEN);
     }
 
     // The action sheet over the list after a long press, for list row `row`: the app's icon, name and size, then
@@ -687,7 +861,7 @@ pub mod lv {
         style(c, LV_STYLE_TEXT_FONT, font, 0);
         style(c, LV_STYLE_TEXT_COLOR, WHITE, 0);
         let ix = (466 - ICON) / 2;
-        let icon = match u.icons.get(row) {
+        let icon = match (row < LIST).then(|| icon(row)) {
             Some(b) if !b.is_null() => {
                 let img = stock!(LV_IMG_CREATE, fn(Obj) -> Obj)(c);
                 stock!(LV_IMG_SET_SRC, fn(Obj, *const ImgDsc))(img, &u.dsc[row]);
@@ -866,17 +1040,22 @@ pub mod lv {
             if !u.cont.is_null() {
                 stock!(LV_DISP_ADD_KNOB_OBJ, fn(Obj))(u.cont);
             }
+            trim();
         }
     }
 
+    /// The row of a CLICKED or LONG_PRESSED: the one its pool row draws, or the picker's data as given.
     pub fn row_of(e: *mut c_void) -> usize {
-        stock!(LV_EVENT_GET_USER_DATA, fn(*mut c_void) -> usize)(e)
+        let data = stock!(LV_EVENT_GET_USER_DATA, fn(*mut c_void) -> usize)(e);
+        if data & POOL_TAG != 0 { ui().pool[data & !POOL_TAG].index } else { data }
     }
 
+    /// Row `row`'s name shows `t` (a launch error, or the name again), now if the row is on the screen, else when it is.
     pub fn set_row_text(row: usize, t: &Text) {
-        let l = ui().names[row];
-        if !l.is_null() {
-            set_text(l, t);
+        let u = ui();
+        u.note = (row, *t);
+        if row < LIST && on_screen(row) {
+            set_text(u.pool[row % POOL].name, t);
         }
     }
 
@@ -936,11 +1115,13 @@ pub mod lv {
         }
         clear_app_icons();
         u.slots = [255; LIST];
+        u.icon_at = [0; LIST];
         u.dsc = [NO_DSC; LIST];
         u.cont = null_mut();
         u.bar = null_mut();
         u.title = null_mut();
-        u.names = [null_mut(); LIST];
+        u.pool = [NO_POOL; POOL];
+        (u.entries, u.n, u.note.0) = (null(), 0, usize::MAX);
         u.font_open = false;
     }
 }
@@ -1014,8 +1195,12 @@ mod tests {
         e.slot = wp2_core::layout::SLOTS_MAX - 1;
         assert_eq!(e.stock_row(), None);
         e.slot = STOCK_SLOT + 12;
-        assert_eq!((e.stock_row(), e.slot + 1), (Some(12), wp2_core::layout::LAUNCH_STOCK + 12));
-        assert_eq!(e.hide_bit(), 12);
+        if cfg!(feature = "wp3") {
+            assert_eq!(e.stock_row(), None, "an app slot on the Watch 3 Pro (stub 71)");
+        } else {
+            assert_eq!((e.stock_row(), e.slot + 1), (Some(12), wp2_core::layout::LAUNCH_STOCK + 12));
+            assert_eq!(e.hide_bit(), 12);
+        }
         e.slot = 12;
         assert_eq!(e.hide_bit(), wp2_core::hidden::slot(12));
         let cut = |s: &str| { let mut t = [0; 50]; copy_text(&mut t, s.as_bytes()); cstr(&t).to_vec() };
@@ -1039,8 +1224,30 @@ mod tests {
         rows.sort_unstable_by_key(|e| rank(e, &[[0; 24]; ROWS]));
         assert_eq!(rows.map(|e| e.slot), [0, 1, 2, 3], "no list: slot order");
         assert_eq!(core::mem::size_of::<OrderTable>(), 8 + 24 * ROWS + END_LEN);
-        // 24 names and the end marker on both models (a loader before stub 26 has 16 and no marker)
-        assert_eq!((ROWS, END_LEN), (24, ORDER_END.len()));
+        // 24 names (layout::SLOTS_MAX on the Watch 3 Pro) and the end marker (a loader before stub 26 has 16 and none)
+        let names = if cfg!(feature = "wp3") { wp2_core::layout::SLOTS_MAX as usize } else { 24 };
+        assert_eq!((ROWS, END_LEN), (names, ORDER_END.len()));
+    }
+
+    #[test]
+    fn window_holds_every_row_on_the_screen() {
+        for off in 0..3 {
+            for n in [0, 1, 6, 7, 8, 24, ROWS] {
+                let max = (content_height(n + off as usize) - 466).max(0);
+                for y in 0..=max {
+                    let w = window(y, off, n);
+                    assert!(w.len() <= POOL);
+                    for i in 0..n {
+                        let top = TOP + PITCH * (i as i32 + off);
+                        if top < y + 466 && top + ROW_H > y {
+                            assert!(w.contains(&i), "row {i} at y {y}, off {off}, {n} rows: {w:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(window(0, 0, ROWS), 0..POOL);
+        assert_eq!(window(0, 0, 3), 0..3);
     }
 
     #[test]

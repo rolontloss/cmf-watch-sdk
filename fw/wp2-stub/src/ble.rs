@@ -322,6 +322,11 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
             out[5] = LOADER_ABI_MINOR as u8;
             6
         }
+        // the notification icon pack, the seen list (stub 67, notice.rs), INFO with the declarations (stub 69) and the
+        // page list (PAGES, stub 70) are Watch 3 Pro only
+        Ok(Request::Begin { slot: wp2_core::layout::ICON_SLOT, .. } | Request::Delete(wp2_core::layout::ICON_SLOT) | Request::Seen(_) | Request::Features(_) | Request::Pages(_)) => {
+            status(out, Status::BadRequest)
+        }
         Ok(Request::Begin { slot, size, crc }) => {
             let s = begin(ram, slot, size, crc);
             status(out, s)
@@ -415,7 +420,8 @@ fn push(ram: &mut StubRam, slot: u8, kind: u8, data: &[u8], out: &mut [u8; MAX_R
     }
     let tick: extern "C" fn() -> u64 = unsafe { transmute(SYS_CLOCK_TICK_GET as usize) };
     let now = tick() as u32;
-    let at = &mut ram.push_at(slot)[usize::from(kind)];
+    let Some(clocks) = ram.push_at(slot) else { return status(out, Status::BadRequest) };
+    let at = &mut clocks[usize::from(kind)];
     let wait = push_wait(*at, now);
     if wait > 0 {
         out[0] = Status::Later as u8;

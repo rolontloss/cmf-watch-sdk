@@ -5,7 +5,8 @@
 //! stub at every layout of the list.
 #[cfg(any(target_os = "none", test))]
 use crate::fs;
-use crate::layout::SLOTS_MAX;
+/// the slots it covers: the Watch Pro 2's (the Watch 3 Pro hides no apps), bits SLOT0.. of the u64
+use crate::layout::SLOTS_24 as SLOTS_MAX;
 
 pub const PATH: &[u8] = b"/NAND:/wp2apps/hide.cfg\0";
 pub const ROWS: u8 = 25;

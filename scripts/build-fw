@@ -10,8 +10,10 @@ mkdir -p "$root/target"
 # the firmware"). Raise it with every loader change that is to reach the watches. 2 = apps on /NAND2:, 3 = the hour format for apps, 4 = the back
 # swipe on the composer (a draft), 5 = hiding stock apps, 6 = 5 and 4, and an app gets the memory of the copies,
 # 7 = an alarm rings on over another app, 8 = ongoing activities, 9 = hiding installed apps, 10 = custom vibration,
-# 11 = Ember: a chosen accent as it is, 12 = workouts and the forecast for apps
-loader_version=${WP2_LOADER_VERSION:-12}
+# 11 = Ember: a chosen accent as it is, 12 = workouts and the forecast for apps, 13 = several pages on the Watch 3 Pro,
+# 14 = the stub's own page list there, 15 = 128 app slots on the Watch 3 Pro (stub 71): a pooled app menu,
+# the 128-name order table
+loader_version=${WP2_LOADER_VERSION:-15}
 cd "$root"
 if [ -f "$root/fw/wp2-loader/Cargo.toml" ]; then
     (cd "$root/fw" && cargo build --release -p wp2-loader)

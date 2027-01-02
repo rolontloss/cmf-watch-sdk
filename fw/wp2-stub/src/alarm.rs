@@ -9,7 +9,7 @@ use core::mem::transmute;
 use core::sync::atomic::Ordering;
 use wp2_core::alarm::{due, next_ms, restore, TAKEN};
 use wp2_core::fs::{self, File};
-use wp2_core::layout::{stub_ram, SLOTS_MAX, VIEW_ID};
+use wp2_core::layout::{stub_ram, SLOTS_24, VIEW_ID};
 use wp2_core::stock::{CLOCK_MS, UTC_NOW, WAKE_LOCK, WAKE_UNLOCK};
 
 const OPEN_VIEW: usize = 0x1018_98BD;
@@ -19,7 +19,7 @@ const LIGHT_MS: u32 = 5000;
 const NONE: u8 = 0xFF;
 /// stub 45: when each slot's alarm is due, u32 UTC seconds, 0 = none
 const FILE: &[u8] = b"/NAND:/wp2apps/alarm.cfg\0";
-type Kept = [u8; 4 * SLOTS_MAX as usize];
+type Kept = [u8; 4 * SLOTS_24 as usize];
 /// a slot whose app was busy elsewhere: its alarm comes again this long after the loader's view went away
 const AGAIN_MS: u32 = 1500;
 
@@ -106,7 +106,7 @@ fn put(kept: &mut Kept, slot: u8, at: u32) {
 
 fn read_kept() -> Kept {
     let mut f: File = [0; 0x2C];
-    let mut kept: Kept = [0; 4 * SLOTS_MAX as usize];
+    let mut kept: Kept = [0; 4 * SLOTS_24 as usize];
     if fs::open(&mut f, FILE, fs::READ) >= 0 {
         if !fs::read_exact(&mut f, &mut kept) {
             kept.fill(0);

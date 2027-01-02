@@ -9,11 +9,13 @@ from . import package
 from .link import SYSTEM
 
 MAX_DATA = 128
-# app slots (`slots`): 0..7 before stub 8, 0..15 for stubs 8..25, and from the model's first stub (MODEL_SLOTS_STUB)
-# the model's count (wp2-core layout.rs StubRam::slots, model.rs slots_stub): 24 on both
+# app slots (`slots`): 0..7 before stub 8, 0..15 for stubs 8..25, 24 from the model's MODEL_SLOTS24_STUB, and from
+# its MODEL_SLOTS_STUB the model's count (wp2-core layout.rs StubRam::slots, model.rs slots_stub): 24 on the Watch Pro 2,
+# 128 on the Watch 3 Pro
 SLOTS_OLD = 8
 SLOTS_STUB8 = 16
-SLOTS_MAX = 24
+SLOTS_24 = 24
+SLOTS_MAX = 128
 LOADER_SLOT = 0xFF
 STUB_SLOT = 0xFE  # INFO for it: the stub's version (docs/abi-1.4.md, "Stub version")
 SHELL_SLOT = 0xFC  # figOS, S.pkg: INFO of it says whether the watch runs figOS
@@ -33,8 +35,9 @@ INFO, BEGIN, DATA, END, DELETE = 0x90A0, 0x90A1, 0x90A2, 0x90A3, 0x90A4
 MODEL_WP2, MODEL_WP3 = 1, 2
 DATA_OPCODES = {MODEL_WP2: DATA, MODEL_WP3: 0x90A9}
 MODEL_NAMES = {MODEL_WP2: "wp2", MODEL_WP3: "wp3"}
-MODEL_SLOTS = {MODEL_WP2: 24, MODEL_WP3: 24}  # wp2-core model.rs app_slots
-MODEL_SLOTS_STUB = {MODEL_WP2: 29, MODEL_WP3: 26}  # wp2-core model.rs slots_stub
+MODEL_SLOTS = {MODEL_WP2: 24, MODEL_WP3: SLOTS_MAX}  # wp2-core model.rs app_slots
+MODEL_SLOTS_STUB = {MODEL_WP2: 29, MODEL_WP3: 71}  # wp2-core model.rs slots_stub
+MODEL_SLOTS24_STUB = {MODEL_WP2: 29, MODEL_WP3: 26}  # wp2-core model.rs slots24_stub
 PUSH, PUSH_WIDGET, PUSH_BLOB = 0x90A8, 0, 1  # stub 8, docs/widget-push.md
 
 
@@ -93,6 +96,22 @@ async def info(s, slot: int) -> Header | None:
                   kind == package.KIND_APP and entry != 0)
 
 
+# stub 69 (Watch 3 Pro): INFO [slot, INFO_FEATURES] adds the package's 8-byte app_features! record after the header
+INFO_FEATURES = 1
+STUB_FEATURES = 69
+
+
+async def declared(s, slot: int) -> list[str] | None:
+    """What the app in `slot` declares (package.features names: widget, page, face, widget-full), from the watch;
+    None for an empty slot. Stub 69 on a Watch 3 Pro; an older stub refuses (ValueError)."""
+    raw = await _call(s, INFO, bytes([slot, INFO_FEATURES]))
+    if not raw:
+        return None
+    if len(raw) != package.HEADER_SIZE + 8:
+        raise ValueError(f"INFO with declarations is {len(raw)} bytes")
+    return package.features(raw[package.HEADER_SIZE:])
+
+
 @dataclass(frozen=True)
 class Stub:
     version: int  # 1: a stub from before the version was readable
@@ -116,9 +135,11 @@ async def stub(s) -> Stub:
 
 def slots(stub: Stub) -> int:
     """App slots the stub takes: INFO/BEGIN/DELETE of 8..15 answer BAD_REQUEST before stub 8, of 16..23 before stub 26
-    on a Watch 3 Pro and before stub 29 on a Watch Pro 2."""
+    on a Watch 3 Pro and before stub 29 on a Watch Pro 2, of 24..127 before stub 71 on a Watch 3 Pro."""
     if stub.version >= MODEL_SLOTS_STUB[stub.model]:
         return MODEL_SLOTS[stub.model]
+    if stub.version >= MODEL_SLOTS24_STUB[stub.model]:
+        return SLOTS_24
     return SLOTS_STUB8 if stub.version >= 8 else SLOTS_OLD
 
 

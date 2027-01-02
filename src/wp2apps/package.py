@@ -328,16 +328,20 @@ def abi_minor(image: bytes, elf: bytes) -> int:
 
 ORDER_MAGIC = b"WP2ORDER"
 # the table has a field per app slot of the loader's model (wp2-core order.rs): 16 in every loader before stub 26 and
-# in a Watch Pro 2 loader before stub 29; 24 in later loaders, whose table ORDER_END follows
+# in a Watch Pro 2 loader before stub 29; 24 in later loaders and 128 in a Watch 3 Pro loader from stub 71 (install.
+# SLOTS_MAX), whose table ORDER_END follows
 ORDER_SHORT = 16
-ORDER_LONG = 24
+ORDER_LENGTHS = (128, 24)
 ORDER_END = b"ORDEREND"
 
 
 def order_max(image: bytes, at: int) -> int:
     """Fields of the order table that starts at `at` (right after ORDER_MAGIC)."""
-    end = at + 24 * ORDER_LONG
-    return ORDER_LONG if image[end:end + len(ORDER_END)] == ORDER_END else ORDER_SHORT
+    for n in ORDER_LENGTHS:
+        end = at + 24 * n
+        if image[end:end + len(ORDER_END)] == ORDER_END:
+            return n
+    return ORDER_SHORT
 
 
 def set_order(data: bytes, names: Sequence[str]) -> bytes:

@@ -23,7 +23,7 @@ use crate::SLOTS;
 use wp2_core::gfx;
 use wp2_core::layout::{slot_path, LAUNCH_BACK, LAUNCH_SHEET, LOADER_SLOT};
 use wp2_core::model::WP3 as M;
-use wp2_core::order::{self, Order, Scan};
+use wp2_core::order::{self, Scan};
 use wp2_core::pkg::{check_slot, icon_ok, parse_header, HEADER_SIZE, ICON_DESC, ICON_SIDE};
 
 use crate::fs;
@@ -66,7 +66,6 @@ const DELETE: u32 = 33;
 const HIDDEN: u32 = 1;
 const CLICKABLE: u32 = 2;
 const EVENT_BUBBLE: u32 = 0x4000;
-const ALIGN_TOP_LEFT: u32 = 1;
 const OUT_BOTTOM_LEFT: u32 = 0xD;
 const OUT_RIGHT_MID: u32 = 0x14;
 const LONG_SCROLL_CIRCULAR: u32 = 3;
@@ -102,8 +101,12 @@ macro_rules! stock {
     };
 }
 
+/// FMC's stock rows: all but 12, the voice Recorder (stub 71; its `/NAND2:` recordings and the useropus service go unused,
+/// and its row and icon no longer take list memory). Ember keeps its own `KEEP`.
+pub const FMC_KEEP: u32 = !(1 << 12);
+
 pub extern "C" fn wp3_applist_list(view: *mut u8) {
-    app_rows(view, u32::MAX);
+    app_rows(view, FMC_KEEP);
 }
 
 /// The stock update of the List, then our rows. `keep`: the stock rows that stay, a bit per entry; the rest is hidden.
@@ -114,7 +117,7 @@ pub fn app_rows(view: *mut u8, keep: u32) {
 
 pub extern "C" fn wp3_applist_grid(view: *mut u8) {
     stock!(GRID_UPDATE, fn(*mut u8) -> ())(view);
-    unsafe { add_icon(view) };
+    unsafe { add_icon(view, FMC_KEEP) };
 }
 
 // Marks in the user data of our rows: MARK | slot << 16 | the package's header CRC (low half), MARK | APPS_ROW << 16
@@ -134,8 +137,33 @@ struct Apps {
     names: [[u8; 24]; SLOTS as usize],
 }
 
-fn installed() -> Apps {
-    let mut a = Apps { n: 0, slots: [0; SLOTS as usize], keys: [0; SLOTS as usize], names: [[0; 24]; SLOTS as usize] };
+/// `Apps` in a RES block (SLOTS x 29 B: kept off the UI thread's stack), freed when dropped.
+struct Installed(*mut Apps);
+
+impl core::ops::Deref for Installed {
+    type Target = Apps;
+    fn deref(&self) -> &Apps {
+        unsafe { &*self.0 }
+    }
+}
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        free(self.0 as *mut u8);
+    }
+}
+
+/// None: no memory for the table (the list stays as it is).
+fn installed() -> Option<Installed> {
+    let p = crate::alloc(size_of::<Apps>() as u32) as *mut Apps;
+    if p.is_null() {
+        return None;
+    }
+    // all integers: zero is an empty table
+    let a = unsafe {
+        core::ptr::write_bytes(p, 0, 1);
+        &mut *p
+    };
     let mut file: fs::File = [0; 0x2C];
     for slot in 0..SLOTS {
         if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
@@ -150,31 +178,35 @@ fn installed() -> Apps {
         a.n += 1;
     }
     if a.n > 1 {
-        let order = loader_order();
+        let block = crate::alloc(ORDER_BLOCK as u32);
+        if block.is_null() {
+            return Some(Installed(p)); // slot order
+        }
+        let order = unsafe { loader_order(block) }.fields();
         // insertion sort: few entries, and core's sort is large
-        let rank = |a: &Apps, i: usize| (order::place(&a.names[i], &order), a.slots[i]);
+        let rank = |a: &Apps, i: usize| (order::place(&a.names[i], order), a.slots[i]);
         for i in 1..a.n {
             let mut j = i;
-            while j > 0 && rank(&a, j) < rank(&a, j - 1) {
+            while j > 0 && rank(a, j) < rank(a, j - 1) {
                 a.slots.swap(j, j - 1);
                 a.keys.swap(j, j - 1);
                 a.names.swap(j, j - 1);
                 j -= 1;
             }
         }
+        free(block);
     }
-    a
+    Some(Installed(p))
 }
 
-/// The phone's order from the installed loader package (docs/app-order.md); none = slot order. A loader from before
-/// stub 26 carries 16 names (`Scan` tells by the table's end marker).
-fn loader_order() -> Order<{ SLOTS as usize }> {
-    const CHUNK: usize = 512;
-    let none = [[0u8; 24]; SLOTS as usize];
-    let block = crate::alloc((CHUNK + size_of::<Scan<{ SLOTS as usize }>>()) as u32);
-    if block.is_null() {
-        return none;
-    }
+const CHUNK: usize = 512;
+/// A read chunk, then the order table's `Scan` (128 x 24 B: kept off the UI thread's stack)
+const ORDER_BLOCK: usize = CHUNK + size_of::<Scan<{ SLOTS as usize }>>();
+
+/// The phone's order from the installed loader package (docs/app-order.md), read in `block` (ORDER_BLOCK bytes),
+/// where it stays; none = slot order. A loader from before stub 26 carries 16 names, one from stubs 26..70 24 (`Scan`
+/// tells by the table's end marker).
+unsafe fn loader_order(block: *mut u8) -> &'static Scan<{ SLOTS as usize }> {
     let (buf, scan) = unsafe {
         let scan = block.add(CHUNK) as *mut Scan<{ SLOTS as usize }>;
         scan.write(Scan::new());
@@ -190,9 +222,7 @@ fn loader_order() -> Order<{ SLOTS as usize }> {
         }
         fs::close(&mut file);
     }
-    let order = scan.order();
-    free(block);
-    order
+    scan
 }
 
 /// The view data, its list container and the number of stock rows shown, once the stock layout has built them.
@@ -213,62 +243,217 @@ fn user_data(obj: Obj) -> u32 {
     unsafe { *(obj.add(USER_DATA) as *const u32) }
 }
 
-// Our rows after the stock ones: kept when they match the apps installed now, else replaced. The stock fisheye walks
-// every child, so ours zoom like the stock rows.
+// Our rows after the stock ones. Stub 71: up to POOL app rows stand for all the installed apps and are moved to the
+// rows the list scrolls to, with the icon and title of the app there, so 128 apps cost POOL rows of GUI heap and POOL
+// icons of RES, not 128 of each (with a row per app, 128 apps left no GUI heap to draw the scrolled list). The "Apps"
+// row after the last app owns the state (`Rows`) and is kept while the list lives; the app rows are rebuilt only when
+// the installed apps or their order change. The stock fisheye walks every child, so ours zoom like the stock rows.
 unsafe fn rows(view: *mut u8, keep: u32) {
     let Some((data, cont, shown)) = (unsafe { list_state(view) }) else { return };
     let get_child = stock!(M.lv_obj_get_child, fn(Obj, i32) -> Obj);
     let count = stock!(M.lv_obj_get_child_cnt, fn(Obj) -> u32)(cont);
-    let ours = |i: u32| user_data(get_child(cont, i as i32));
-    if (shown..count).any(|i| ours(i) & 0xFF00_0000 != MARK) {
+    if (shown..count).any(|i| user_data(get_child(cont, i as i32)) & 0xFF00_0000 != MARK) {
         return; // a child we did not make: leave the list stock
     }
-    let apps = installed();
-    let want = |k: usize| if k < apps.n { apps.keys[k] } else { MARK | APPS_ROW << 16 };
-    if count as usize == shown as usize + apps.n + 1 && (0..=apps.n).all(|k| ours(shown + k as u32) == want(k)) {
-        return;
-    }
-    for i in (shown..count).rev() {
-        stock!(M.lv_obj_del, fn(Obj) -> ())(get_child(cont, i as i32));
-    }
-    for k in 0..apps.n {
-        if let Some((block, dsc, text)) = app_icon(apps.slots[k]) {
-            let user = (u32::from(apps.slots[k]) + 1) as usize as *mut u8;
-            if let Some(row) = new_row(cont, data, block, dsc, text, open_app, user, apps.keys[k]) {
-                // stub 32: a long press opens the app's sheet in the loader (SHORT_CLICKED does not follow it)
-                stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(row, open_sheet,
-                                                                                                    LONG_PRESSED, user);
+    let Some(apps) = installed() else { return };
+    let apps_row = (shown..count).map(|i| get_child(cont, i as i32)).find(|&r| user_data(r) == MARK | APPS_ROW << 16);
+    if let Some(row) = apps_row {
+        let rs = unsafe { &mut *(user_data(get_child(row, 0)) as *mut Rows) };
+        if rs.apps.n == apps.n && rs.apps.keys[..apps.n] == apps.keys[..apps.n] && count == shown + rs.made as u32 + 1 {
+            if unsafe { bind(rs) } {
+                stock!(M.event_send, fn(Obj, u32, *mut u8) -> u32)(cont, SCROLL, null_mut());
             }
+            return;
         }
     }
-    if let Some((block, dsc)) = icon_block(LIST_ICON) {
-        new_row(cont, data, block, dsc, &LABEL, clicked, null_mut(), MARK | APPS_ROW << 16);
-    }
-    // ours first, then the stock rows in their order
-    let align_to = stock!(M.lv_obj_align_to, fn(Obj, Obj, u32, i32, i32) -> ());
-    let count = stock!(M.lv_obj_get_child_cnt, fn(Obj) -> u32)(cont);
-    let mut prev: Obj = null_mut();
-    for i in (shown..count).chain(0..shown) {
+    for i in (shown..count).rev() {
         let r = get_child(cont, i as i32);
-        if i < shown && keep >> user_data(r) & 1 == 0 {
+        if Some(r) != apps_row {
+            stock!(M.lv_obj_del, fn(Obj) -> ())(r);
+        }
+    }
+    let Some(apps_row) = apps_row.or_else(|| unsafe { new_apps_row(cont, data) }) else { return };
+    let rs = unsafe { &mut *(user_data(get_child(apps_row, 0)) as *mut Rows) };
+    unsafe { core::ptr::copy_nonoverlapping(&*apps as *const Apps, &mut rs.apps, 1) };
+    rs.made = 0;
+    for j in 0..apps.n.min(POOL) {
+        let drawn = |side: usize| {
+            image_block(side, 2 * TITLE, |px| { draw_icon(px, side); true }).map(|(b, d, e)| (b, d, e, side))
+        };
+        // short of RES memory: a small drawn icon, so the row still shows
+        let Some((block, dsc, extra, side)) = drawn(LIST_ICON).or_else(|| drawn(SPARE_ICON)) else {
+            break;
+        };
+        let text = unsafe { title(extra, 0, &apps.names[j]) };
+        let Some(row) = new_row(cont, data, block, dsc, text, apps.keys[j]) else { break };
+        let add_cb = stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8);
+        // the row's own user data (the key of the app it shows) tells the tap which app it is
+        let me = unsafe { row.add(USER_DATA) };
+        add_cb(row, open_row, SHORT_CLICKED, me);
+        // stub 32: a long press opens the app's sheet in the loader (SHORT_CLICKED does not follow it)
+        add_cb(row, open_row_sheet, LONG_PRESSED, me);
+        (rs.pool[j], rs.blocks[j], rs.sides[j], rs.shows[j]) = (row, block, side as u8, NONE);
+        rs.made += 1;
+    }
+    // the apps' rows, then "Apps", then the stock rows in their order
+    stock!(M.lv_obj_set_pos, fn(Obj, i32, i32) -> ())(apps_row, LEFT, TOP + PITCH * apps.n as i32);
+    let align_to = stock!(M.lv_obj_align_to, fn(Obj, Obj, u32, i32, i32) -> ());
+    let mut prev = apps_row;
+    for i in 0..shown {
+        let r = get_child(cont, i as i32);
+        if keep >> user_data(r) & 1 == 0 {
             stock!(M.lv_obj_add_flag, fn(Obj, u32) -> ())(r, HIDDEN);
             continue;
         }
-        if prev.is_null() {
-            stock!(M.lv_obj_align, fn(Obj, u32, i32, i32) -> ())(r, ALIGN_TOP_LEFT, 0x10, 0x50);
-        } else {
-            align_to(r, prev, OUT_BOTTOM_LEFT, 0, 8);
-        }
+        align_to(r, prev, OUT_BOTTOM_LEFT, 0, GAP);
         prev = r;
     }
+    unsafe { bind(rs) };
     stock!(M.event_send, fn(Obj, u32, *mut u8) -> u32)(cont, SCROLL, null_mut());
 }
 
+const POOL: usize = 8;
+const LEFT: i32 = 0x10;
+const TOP: i32 = 0x50;
+const GAP: i32 = 8;
+const PITCH: i32 = LIST_ICON as i32 + GAP;
+const NONE: u8 = 0xFF;
+/// Each pool row has two titles after its descriptor: a TextRec and the name, word aligned (TextRec is two words).
+const TITLE: usize = NAME_BYTES.next_multiple_of(4);
+/// POOL rows of PITCH cover the screen and a row above and below it at every scroll position.
+const _: () = assert!(POOL as i32 * PITCH >= 466 + 3 * PITCH);
+
+/// The state of our part of a List, in a RES block freed with the "Apps" row, whose image holds its address in its
+/// user data (the container's scroll callback gets it as its user data).
+struct Rows {
+    apps: Apps,
+    cont: Obj,
+    made: usize,
+    pool: [Obj; POOL],
+    blocks: [*mut u8; POOL],
+    sides: [u8; POOL],
+    /// the list index each pool row shows, NONE before its first
+    shows: [u8; POOL],
+    /// which of the two titles in each block the label shows (a new pointer makes the label take the new text)
+    titles: [u8; POOL],
+}
+
+/// The "Apps" row and its `Rows`, once per list container.
+unsafe fn new_apps_row(cont: Obj, data: *mut u8) -> Option<Obj> {
+    let rs = crate::alloc(size_of::<Rows>() as u32) as *mut Rows;
+    if rs.is_null() {
+        return None;
+    }
+    unsafe { core::ptr::write_bytes(rs, 0, 1) }; // integers and null pointers
+    unsafe { (*rs).cont = cont };
+    let Some((block, dsc)) = icon_block(LIST_ICON) else {
+        free(rs as *mut u8);
+        return None;
+    };
+    let Some(row) = new_row(cont, data, block, dsc, &LABEL, MARK | APPS_ROW << 16) else {
+        free(rs as *mut u8);
+        return None;
+    };
+    let add_cb = stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8);
+    add_cb(row, clicked, SHORT_CLICKED, null_mut());
+    add_cb(row, freed, DELETE, rs as *mut u8);
+    let img = stock!(M.lv_obj_get_child, fn(Obj, i32) -> Obj)(row, 0);
+    unsafe { *(img.add(USER_DATA) as *mut u32) = rs as u32 };
+    add_cb(cont, scrolled, SCROLL, rs as *mut u8);
+    Some(row)
+}
+
+// A scroll of the list: the pool rows move to the rows now in view; then the stock fisheye runs once more for them.
+extern "C" fn scrolled(e: *mut u8) {
+    let rs = unsafe { &mut *(stock!(M.lv_event_get_user_data, fn(*mut u8) -> *mut u8)(e) as *mut Rows) };
+    if unsafe { bind(rs) } {
+        stock!(M.event_send, fn(Obj, u32, *mut u8) -> u32)(rs.cont, SCROLL, null_mut());
+    }
+}
+
+/// The list indexes the pool rows show at scroll offset `y` with `n` apps: the row above the screen first.
+fn window(y: i32, n: usize) -> core::ops::Range<usize> {
+    let first = ((y - TOP).div_euclid(PITCH) - 1).max(0) as usize;
+    first.min(n)..(first + POOL).min(n)
+}
+
+/// Moves each pool row whose place in the window shows another app. True when one moved.
+unsafe fn bind(rs: &mut Rows) -> bool {
+    if rs.made == 0 {
+        return false;
+    }
+    let y = stock!(M.lv_obj_get_scroll_y, fn(Obj) -> i32)(rs.cont);
+    let mut moved = false;
+    for i in window(y, rs.apps.n) {
+        let j = i % rs.made;
+        if usize::from(rs.shows[j]) != i {
+            unsafe { show(rs, j, i) };
+            moved = true;
+        }
+    }
+    moved
+}
+
+/// Pool row `j` shows app `i` of the list: its icon (read into the row's block), its title, its key, its place.
+unsafe fn show(rs: &mut Rows, j: usize, i: usize) {
+    let (row, block, side) = (rs.pool[j], rs.blocks[j], usize::from(rs.sides[j]));
+    let get_child = stock!(M.lv_obj_get_child, fn(Obj, i32) -> Obj);
+    let (img, lab) = (get_child(row, 0), get_child(row, 1));
+    let pixels = unsafe { core::slice::from_raw_parts_mut(block.add(HEAD), side * side * 3) };
+    if side != LIST_ICON || !read_icon(rs.apps.slots[i], pixels) {
+        draw_icon(pixels, side);
+    }
+    let total = HEAD + side * side * 3 + size_of::<ImgDsc>() + 2 * TITLE;
+    unsafe { core::arch::asm!("dsb sy", options(nostack)) };
+    stock!(M.psram_cache_flush_invalidate, fn(*mut u8, u32) -> i32)(block, total as u32);
+    unsafe { core::arch::asm!("dsb sy", "isb sy", options(nostack)) };
+    rs.titles[j] ^= 1;
+    let extra = unsafe { block.add(HEAD + side * side * 3 + size_of::<ImgDsc>()) };
+    let text = unsafe { title(extra, usize::from(rs.titles[j]), &rs.apps.names[i]) };
+    unsafe { *(row.add(USER_DATA) as *mut u32) = rs.apps.keys[i] };
+    stock!(M.lv_obj_set_pos, fn(Obj, i32, i32) -> ())(row, LEFT, TOP + PITCH * i as i32);
+    let dsc = unsafe { block.add(HEAD + side * side * 3) } as *const ImgDsc;
+    stock!(M.simple_img_set_src, fn(Obj, *const ImgDsc) -> ())(img, dsc);
+    stock!(LABEL_SET_STRING_DSC, fn(Obj, *const TextRec) -> ())(lab, text);
+    stock!(LABEL_SCROLL_SETUP, fn(Obj, u32, i32, u32) -> ())(lab, 0, -1, 0);
+    stock!(M.lv_obj_invalidate, fn(Obj) -> ())(row);
+    rs.shows[j] = i as u8;
+}
+
+/// The package icon of `slot` into `pixels` (list size). False: none, or no valid package.
+fn read_icon(slot: u8, pixels: &mut [u8]) -> bool {
+    let mut file: fs::File = [0; 0x2C];
+    if fs::open(&mut file, &slot_path(slot, false), fs::READ) < 0 {
+        return false;
+    }
+    let mut raw = [0u8; HEADER_SIZE];
+    let mut desc = [0u8; ICON_DESC];
+    let ok = fs::read_exact(&mut file, &mut raw)
+        && parse_header(&raw).ok().filter(|h| check_slot(h, slot).is_ok()).is_some_and(|h| {
+            fs::read_exact(&mut file, &mut desc) && icon_ok(&desc, h.image_size) && fs::read_exact(&mut file, pixels)
+        });
+    fs::close(&mut file);
+    ok
+}
+
+/// Title `which` (0 or 1) of the two after a block's descriptor at `extra`: the app's name, title cased, in a TextRec.
+unsafe fn title(extra: *mut u8, which: usize, name: &[u8; 24]) -> *const TextRec {
+    let at = unsafe { extra.add(which * TITLE) };
+    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    unsafe {
+        let text = core::slice::from_raw_parts_mut(at.add(NAME_AT), len + 1);
+        text[..len].copy_from_slice(&name[..len]);
+        text[len] = 0;
+        order::title(&mut text[..len]);
+        (at as *mut TextRec).write(TextRec { text: text.as_ptr(), zero: 0 });
+    }
+    at as *const TextRec
+}
+
 /// A row built like the stock rows (`applist_layout`), the last child of `cont`: the image shows `dsc` from `block`
-/// (freed with the image), `text` next to it, `click(user)` on a tap, `key` in its user data. The stock fisheye takes
+/// (freed with the image), `text` next to it, `key` in its user data; the caller adds the tap. The stock fisheye takes
 /// child 0 as the image and child 1 as the label, so a row without both is deleted again. None frees `block`.
-fn new_row(cont: Obj, data: *mut u8, block: *mut u8, dsc: *const ImgDsc, text: *const TextRec,
-           click: extern "C" fn(*mut u8), user: *mut u8, key: u32) -> Option<Obj> {
+fn new_row(cont: Obj, data: *mut u8, block: *mut u8, dsc: *const ImgDsc, text: *const TextRec, key: u32) -> Option<Obj> {
     let add_flag = stock!(M.lv_obj_add_flag, fn(Obj, u32) -> ());
     let set_size = stock!(M.lv_obj_set_size, fn(Obj, i32, i32) -> ());
     let add_cb = stock!(M.lv_obj_add_event_cb, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8);
@@ -289,7 +474,6 @@ fn new_row(cont: Obj, data: *mut u8, block: *mut u8, dsc: *const ImgDsc, text: *
         return None;
     }
     set_size(row, 0x18A, LIST_ICON as i32);
-    add_cb(row, click, SHORT_CLICKED, user);
     add_flag(img, EVENT_BUBBLE);
     stock!(M.simple_img_set_src, fn(Obj, *const ImgDsc) -> ())(img, dsc);
     set_size(lab, 0x172 - LIST_ICON as i32, unsafe { *(data.add(LIST_LINE_HEIGHT) as *const i32) });
@@ -305,6 +489,8 @@ fn new_row(cont: Obj, data: *mut u8, block: *mut u8, dsc: *const ImgDsc, text: *
 // the name after the image block's descriptor: TextRec, then the NUL-terminated title
 const NAME_AT: usize = size_of::<TextRec>();
 const NAME_BYTES: usize = NAME_AT + 25;
+/// The icon side of a row whose package icon found no memory (1.7 KiB instead of 27.7).
+const SPARE_ICON: usize = 24;
 
 /// The app in `slot`: its package icon (else the Apps one) in an image block, its name as a title in a TextRec after
 /// it; all freed with the image.
@@ -322,6 +508,8 @@ fn app_icon(slot: u8) -> Option<(*mut u8, *const ImgDsc, *const TextRec)> {
     let has_icon = header.is_some_and(|h| fs::read_exact(&mut file, &mut desc) && icon_ok(&desc, h.image_size));
     let made = header.and_then(|h| {
         image_block(LIST_ICON, NAME_BYTES, |px| if has_icon { fs::read_exact(&mut file, px) } else { draw_icon(px, LIST_ICON); true })
+            // short of RES memory (many apps, the Apps menu open too): a small drawn icon, so the row still shows
+            .or_else(|| image_block(SPARE_ICON, NAME_BYTES, |px| { draw_icon(px, SPARE_ICON); true }))
             .map(|b| (h, b))
     });
     fs::close(&mut file);
@@ -337,17 +525,35 @@ fn app_icon(slot: u8) -> Option<(*mut u8, *const ImgDsc, *const TextRec)> {
     Some((block, dsc, extra as *const TextRec))
 }
 
-// user data = slot + 1: the loader starts it at LAYOUT instead of showing its menu, and pops back here when it ends
+// the Grid's icons: user data = slot + 1; the loader starts it at LAYOUT instead of showing its menu, and pops back
+// here when it ends
 extern "C" fn open_app(e: *mut u8) {
-    let want = stock!(M.lv_event_get_user_data, fn(*mut u8) -> *mut u8)(e) as usize as u8;
-    crate::ble::ram().launch = want | LAUNCH_BACK;
-    stock!(M.view_open, fn(u32, u32) -> i32)(M.menu_view, 0);
+    open(e, LAUNCH_BACK);
 }
 
 // a long press: the loader shows only the app's sheet (widget, page, delete) and pops back here after the answer
 extern "C" fn open_sheet(e: *mut u8) {
+    open(e, LAUNCH_BACK | LAUNCH_SHEET);
+}
+
+// the List's rows: the event's user data is the row's own user data, the key of the app it shows now (`show`)
+extern "C" fn open_row(e: *mut u8) {
+    open_key(e, LAUNCH_BACK);
+}
+
+extern "C" fn open_row_sheet(e: *mut u8) {
+    open_key(e, LAUNCH_BACK | LAUNCH_SHEET);
+}
+
+fn open_key(e: *mut u8, flags: u8) {
+    let key = unsafe { *(stock!(M.lv_event_get_user_data, fn(*mut u8) -> *mut u8)(e) as *const u32) };
+    crate::ble::ram().launch_app((key >> 16) as u8, flags);
+    stock!(M.view_open, fn(u32, u32) -> i32)(M.menu_view, 0);
+}
+
+fn open(e: *mut u8, flags: u8) {
     let want = stock!(M.lv_event_get_user_data, fn(*mut u8) -> *mut u8)(e) as usize as u8;
-    crate::ble::ram().launch = want | LAUNCH_BACK | LAUNCH_SHEET;
+    crate::ble::ram().launch_app(want - 1, flags);
     stock!(M.view_open, fn(u32, u32) -> i32)(M.menu_view, 0);
 }
 
@@ -367,21 +573,36 @@ unsafe fn grid_state(view: *mut u8) -> Option<(*mut u8, Obj, u32)> {
 }
 
 // One more icon after the stock ones (`applist_grid_layout`): the stock position function takes the count from the
-// container and the objects from a 30-pointer array, so the entry needs a stock entry to be hidden. Known limitation:
-// with all three optional stock entries shown (27 + 3 = 30) the Grid has no Apps icon (the List still has its row).
-// The array is full then and the word after it is the container pointer (`applist_grid_cont`), so a 31st object
-// cannot go in, and the place function would read that word as the 31st object (docs/recon.md, "Apps in the Grid").
-unsafe fn add_icon(view: *mut u8) {
-    let Some((data, cont, shown)) = (unsafe { grid_state(view) }) else { return };
-    if shown >= ENTRIES {
-        return;
+// container and the objects from a 30-pointer array, whose next word is the container pointer (`applist_grid_cont`), so
+// at most 30 objects go in (docs/recon.md, "Apps in the Grid"). FMC deletes the Recorder's icon first (stub 71), so with
+// all three optional stock entries shown (27 + 3 = 30) Apps still has the 30th place.
+/// `keep`: the stock icons that stay (a bit per entry); the others are deleted first, which also leaves room for Apps.
+unsafe fn add_icon(view: *mut u8, keep: u32) {
+    let Some((data, cont, _)) = (unsafe { grid_state(view) }) else { return };
+    let child = |i: u32| stock!(M.lv_obj_get_child, fn(Obj, i32) -> Obj)(cont, i as i32);
+    let count = || stock!(M.lv_obj_get_child_cnt, fn(Obj) -> u32)(cont);
+    for i in (0..count()).rev().filter(|&i| keep >> user_data(child(i)) & 1 == 0) {
+        stock!(M.lv_obj_del, fn(Obj) -> ())(child(i));
     }
-    let Some((block, dsc)) = icon_block(GRID_ICON) else { return };
-    let Some(img) = new_icon(cont, block, dsc, clicked, null_mut(), 0) else { return };
-    unsafe { *(data.add(GRID_OBJS + 4 * shown as usize) as *mut Obj) = img };
-    // three icons per row, GRID_ICON px apart
-    let pitch = GRID_ICON as i32;
-    unsafe { *(data.add(GRID_LOWEST) as *mut i32) = 480 - pitch * ((shown as i32 + 3) / 3) };
+    let mut shown = count();
+    for i in 0..shown {
+        unsafe { *(data.add(GRID_OBJS + 4 * i as usize) as *mut Obj) = child(i) };
+    }
+    if shown < ENTRIES {
+        if let Some((block, dsc)) = icon_block(GRID_ICON) {
+            if let Some(img) = new_icon(cont, block, dsc, clicked, null_mut(), 0) {
+                unsafe { *(data.add(GRID_OBJS + 4 * shown as usize) as *mut Obj) = img };
+                shown += 1;
+            }
+        }
+    }
+    unsafe {
+        // three icons per row, GRID_ICON px apart
+        let lowest = 480 - GRID_ICON as i32 * (shown as i32 + 2).div_euclid(3);
+        *(data.add(GRID_LOWEST) as *mut i32) = lowest;
+        let at = data.add(GRID_SCROLL) as *mut i32;
+        *at = (*at).max(lowest);
+    }
     stock!(GRID_PLACE, fn(*mut u8) -> ())(data);
 }
 
@@ -407,7 +628,7 @@ unsafe fn icons(view: *mut u8, keep: u32) {
     let stays = |i: u32| !ours(i) && keep >> user_data(child(i)) & 1 != 0;
     let had = count();
     let kept = (0..had).filter(|&i| stays(i)).count();
-    let apps = installed();
+    let Some(apps) = installed() else { return };
     let n = apps.n.min((ENTRIES as usize - 1).saturating_sub(kept));
     let want = |k: usize| if k < n { apps.keys[k] } else { MARK | APPS_ROW << 16 };
     // ours are the last children
