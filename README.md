@@ -1,3 +1,5 @@
+> **This `nightly` branch is a personal integration branch of the rolontloss fork, rebuilt every night from fmctools main plus open work. It is not an FMC release: use fmctools main.**
+
 # cmf-watch-sdk
 
 Installable apps for the CMF Watch Pro 2, board JX402, stock firmware `1.0.0.73`. A small stub goes
