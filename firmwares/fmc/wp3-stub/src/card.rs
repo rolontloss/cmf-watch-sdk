@@ -10,7 +10,10 @@ use core::ptr::null_mut;
 use wp2_core::layout::{slot_path, widget_path, WIDGET_REC, WIDGET_TITLE};
 use wp2_core::model::WP3 as M;
 use wp2_core::pkg::{file_size, parse_header, HEADER_SIZE};
-use wp2_core::widget::{card, icon_at, trailer_head, Card, CAPTION, COLUMN, COLUMNS_AT, ICON_SIDE, REC_MAX, TRAILER_HEAD};
+use wp2_core::widget::{
+    card, code_colors, code_line_at, code_pixels, icon_at, trailer_head, Card, CAPTION, CODE_PAPER, CODE_PX, CODE_TITLE_AT,
+    COLUMN, COLUMNS_AT, ICON_SIDE, REC_MAX, TRAILER_HEAD,
+};
 
 use crate::applist::{icon_block, image_block, ImgDsc};
 use crate::fs::{self, File};
@@ -299,6 +302,7 @@ extern "C" fn create(ctx: *mut Ctx) -> i32 {
     let n = read_upto(&widget_path(slot), &mut rec);
     match card(&rec[..n]) {
         Some(Card::Columns(k)) => columns(s, ctx.obj, &mut rec, k, &pkg, trailer, icons),
+        Some(Card::Code) => code(s, ctx.obj, &rec),
         Some(Card::Text(at)) => {
             rec[at + WIDGET_TITLE - 1] = 0; // v1 fields are not checked: as on the Watch Pro 2 before stub 10
             rec[at + WIDGET_REC] = 0;
@@ -353,6 +357,48 @@ fn columns(s: &mut State, obj: Obj, rec: &mut [u8], k: u8, pkg: &[u8], trailer: 
         }
         degree_label(&mut objs[2..5], obj, value, &mut col[CAPTION + 1..], WHITE, x, 116 + dy, stride, 44, RING_24);
     }
+}
+
+/// A `code` record: the tile in the record's paint, the code on white paper at the left, and right of it the title in
+/// font32M, a line in font24M under it and a line in font32M at the bottom, all in the record's ink.
+fn code(s: &mut State, obj: Obj, rec: &[u8]) {
+    let (paint, ink) = code_colors(rec);
+    style(obj, STYLE_BG_COLOR, paint.into());
+    let big = open_font(s, 0, M.font_32m);
+    let small = open_font(s, 1, M.font_24m);
+    let (paper, px) = (CODE_PAPER as i32, CODE_PX as i32);
+    let pad = (H - paper) / 2;
+    s.objs[0] = sheet(obj, pad, pad, paper);
+    if let Some((block, dsc, _)) = image_block(CODE_PX, 0, |out| {
+        code_pixels(rec, out);
+        true
+    }) {
+        s.blocks[0] = block;
+        s.objs[1] = image(obj, dsc, pad + (paper - px) / 2, pad + (paper - px) / 2, px);
+    }
+    let (x, lh) = (pad + paper + 16, line(big));
+    let w = W - x - 12;
+    s.objs[2] = label(obj, big, rec[CODE_TITLE_AT..].as_ptr(), ink.into(), x, 24, w, lh);
+    s.objs[3] = label(obj, small, rec[code_line_at(0)..].as_ptr(), ink.into(), x, 24 + lh + 2, w, line(small));
+    s.objs[4] = label(obj, big, rec[code_line_at(1)..].as_ptr(), ink.into(), x, H - 24 - lh, w, lh);
+}
+
+/// A white rounded square that takes no touch: the paper under a code. Its own function, as `ring_after`.
+#[inline(never)]
+fn sheet(parent: Obj, x: i32, y: i32, side: i32) -> Obj {
+    let sheet = stock!(M.lv_obj_create, fn(Obj) -> Obj)(parent);
+    if sheet.is_null() {
+        return sheet;
+    }
+    stock!(M.lv_obj_clear_flag, fn(Obj, u32) -> ())(sheet, CLICKABLE | SCROLLABLE);
+    stock!(M.lv_obj_add_flag, fn(Obj, u32) -> ())(sheet, EVENT_BUBBLE);
+    stock!(M.lv_obj_set_pos, fn(Obj, i32, i32) -> ())(sheet, x, y);
+    stock!(M.lv_obj_set_size, fn(Obj, i32, i32) -> ())(sheet, side, side);
+    style(sheet, STYLE_RADIUS, 12);
+    style(sheet, STYLE_BG_COLOR, WHITE);
+    style(sheet, STYLE_BG_OPA, 255);
+    style(sheet, STYLE_BORDER_WIDTH, 0);
+    sheet
 }
 
 /// param 0: the Apps icon and "Apps"

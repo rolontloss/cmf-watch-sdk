@@ -486,6 +486,9 @@ can't be read back. So the stub answers its own release:
   together"). Stub header version 8 adds field 25, the face editor's color hook (FMC's stub only). `StubRam` and
   `Wp3Ram` are unchanged. Ops 1 to 4 keep their records; op 2 and op 4 also set the face's color on a Watch 3 Pro, on
   any stub. The Watch Pro 2 stub is unchanged.
+- Stub 72 (no ABI bump, no header change): the `code` widget record on both
+  watches (a card in the app's two colors with a square code and four lines, `docs/widget-push.md`). The loader takes
+  a `code` record only on stub 72 or later (`widget::first_stub`), `-22` before.
 
 ## 16 app slots (stub 8, loader of 2026-11-19, no ABI bump)
 

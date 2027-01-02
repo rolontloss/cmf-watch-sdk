@@ -172,7 +172,9 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      a RES block at Wp3Ram.push_top, launches past slot 30 as LAUNCH_WIDE + Wp3Ram.launch_app); the order table has 128 fields and
 //      ORDEREND (wp2-core order.rs), and a 24-field table still reads. No stub header change; the Watch Pro 2 stub is
 //      unchanged (24)
-pub const STUB_VERSION: u32 = 71;
+// 72 = the `code` widget record (widget.rs T_CODE): a card in the app's own two colors with a square code (a QR)
+//      and its lines, on both watches
+pub const STUB_VERSION: u32 = 72;
 pub const STUB_HIDE_APPS: u32 = 48;
 
 /// This stub has StubRam::volume (in 38 the byte is not cleared).
